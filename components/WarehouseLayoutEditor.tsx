@@ -2,16 +2,24 @@
 
 import { useCallback, useMemo, useRef, useState } from "react"
 import {
-  Boxes,
-  LayoutGrid,
-  Container,
-  PackageCheck,
-  LogIn,
-  LogOut,
+  Save,
   Trash2,
-  MousePointerSquareDashed,
-  Info,
+  QrCode,
+  Rows3,
+  Boxes,
+  Package,
+  Container,
+  Archive,
+  Inbox,
+  LayoutGrid,
   Warehouse,
+  PackageCheck,
+  ShieldAlert,
+  Repeat,
+  Send,
+  SquareDashed,
+  Layers,
+  MousePointer2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -19,660 +27,931 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion"
 
 /* -------------------------------------------------------------------------- */
-/*                                   Types                                    */
+/*  Types                                                                     */
 /* -------------------------------------------------------------------------- */
 
-type AssetType =
-  | "racking"
-  | "bin-shelving"
-  | "pallet"
+type StorageType = "rack" | "shelf" | "pallet" | "container" | "box" | "bin"
+type ZoneType =
+  | "receiving"
+  | "staging"
+  | "static-storage"
   | "packing-station"
-  | "dock-in"
-  | "dock-out"
+  | "quarantine"
+  | "dynamic-storage"
+  | "shipping"
+  | "custom"
+type EntityType = StorageType | ZoneType
 
-type DemandPriority = "high" | "normal" | "low"
-
-interface PlacedAsset {
+interface FloorEntity {
   id: string
-  type: AssetType
+  category: "storage" | "zone"
+  type: EntityType
   name: string
-  x: number // Grid coordinate x (in grid units)
-  y: number // Grid coordinate y (in grid units)
-  w: number // Width in grid units (each unit = 20px)
-  h: number // Height in grid units
-  locationCode: string // Auto-generated unique identifier
-  demandPriority: DemandPriority
+  x: number // grid unit x (1 unit = 20px)
+  y: number // grid unit y
+  w: number // width in grid units
+  h: number // height in grid units
+  // RASB hierarchy metadata
+  row?: string
+  aisle?: string
+  shelvesCount?: number
+  binsPerShelf?: number
+  generatedCodes?: string[]
 }
 
+type FlowPreset = "empty" | "u-shaped" | "i-shaped" | "l-shaped"
+
 /* -------------------------------------------------------------------------- */
-/*                                 Constants                                  */
+/*  Static config                                                             */
 /* -------------------------------------------------------------------------- */
 
 const GRID = 20 // px per grid unit
-const COLS = 48 // canvas width in grid units  -> 960px
-const ROWS = 32 // canvas height in grid units -> 640px
+const CANVAS_W = 60 // units
+const CANVAS_H = 40 // units
 
-interface AssetSpec {
-  type: AssetType
+type PaletteItem = {
+  type: EntityType
   label: string
   icon: React.ComponentType<{ className?: string }>
   w: number
   h: number
-  swatch: string
-  fill: string
+  shelvesCount?: number
+  binsPerShelf?: number
 }
 
-const ASSET_SPECS: Record<AssetType, AssetSpec> = {
-  racking: {
-    type: "racking",
-    label: "Pallet Racking",
-    icon: LayoutGrid,
-    w: 6,
-    h: 2,
-    swatch: "bg-slate-400",
-    fill: "border-slate-300 bg-slate-100 text-slate-700",
-  },
-  "bin-shelving": {
-    type: "bin-shelving",
-    label: "Bin Shelving",
-    icon: Boxes,
-    w: 4,
-    h: 2,
-    swatch: "bg-sky-400",
-    fill: "border-sky-300 bg-sky-50 text-sky-700",
-  },
-  pallet: {
-    type: "pallet",
-    label: "Floor Pallet",
-    icon: Container,
-    w: 2,
-    h: 2,
-    swatch: "bg-amber-400",
-    fill: "border-amber-300 bg-amber-50 text-amber-700",
-  },
-  "packing-station": {
-    type: "packing-station",
-    label: "Packing Station",
-    icon: PackageCheck,
-    w: 4,
-    h: 3,
-    swatch: "bg-emerald-400",
-    fill: "border-emerald-300 bg-emerald-50 text-emerald-700",
-  },
-  "dock-in": {
-    type: "dock-in",
-    label: "Inbound Dock",
-    icon: LogIn,
-    w: 4,
-    h: 1,
-    swatch: "bg-blue-500",
-    fill: "border-blue-300 bg-blue-50 text-blue-700",
-  },
-  "dock-out": {
-    type: "dock-out",
-    label: "Outbound Dock",
-    icon: LogOut,
-    w: 4,
-    h: 1,
-    swatch: "bg-rose-500",
-    fill: "border-rose-300 bg-rose-50 text-rose-700",
-  },
-}
-
-const ASSET_ORDER: AssetType[] = [
-  "racking",
-  "bin-shelving",
-  "pallet",
-  "packing-station",
-  "dock-in",
-  "dock-out",
+const STORAGE_ITEMS: PaletteItem[] = [
+  { type: "rack", label: "Rack", icon: Rows3, w: 8, h: 3, shelvesCount: 4, binsPerShelf: 3 },
+  { type: "shelf", label: "Shelf", icon: Layers, w: 6, h: 2, shelvesCount: 3, binsPerShelf: 2 },
+  { type: "pallet", label: "Pallet", icon: Boxes, w: 3, h: 3, shelvesCount: 1, binsPerShelf: 1 },
+  { type: "container", label: "Container", icon: Container, w: 4, h: 4, shelvesCount: 2, binsPerShelf: 2 },
+  { type: "box", label: "Box", icon: Package, w: 2, h: 2, shelvesCount: 1, binsPerShelf: 1 },
+  { type: "bin", label: "Bin", icon: Archive, w: 2, h: 1, shelvesCount: 1, binsPerShelf: 1 },
 ]
 
-const PRIORITY_META: Record<
-  DemandPriority,
-  { label: string; dot: string; badge: string }
+const ZONE_ITEMS: PaletteItem[] = [
+  { type: "receiving", label: "Receiving", icon: Inbox, w: 14, h: 8 },
+  { type: "staging", label: "Staging", icon: LayoutGrid, w: 10, h: 7 },
+  { type: "static-storage", label: "Static Storage", icon: Warehouse, w: 16, h: 10 },
+  { type: "packing-station", label: "Packing Stations", icon: PackageCheck, w: 8, h: 6 },
+  { type: "quarantine", label: "Quarantine Zone", icon: ShieldAlert, w: 8, h: 6 },
+  { type: "dynamic-storage", label: "Dynamic Storage", icon: Repeat, w: 14, h: 8 },
+  { type: "shipping", label: "Shipping", icon: Send, w: 14, h: 8 },
+  { type: "custom", label: "Custom Area", icon: SquareDashed, w: 10, h: 8 },
+]
+
+const PALETTE_BY_TYPE: Record<EntityType, PaletteItem> = [
+  ...STORAGE_ITEMS,
+  ...ZONE_ITEMS,
+].reduce(
+  (acc, item) => {
+    acc[item.type] = item
+    return acc
+  },
+  {} as Record<EntityType, PaletteItem>,
+)
+
+// Zone visual treatment: translucent fill + solid border (light-mode friendly).
+const ZONE_STYLES: Record<
+  ZoneType,
+  { fill: string; border: string; text: string }
 > = {
-  high: {
-    label: "High",
-    dot: "bg-red-500",
-    badge: "border-red-200 bg-red-50 text-red-700",
-  },
-  normal: {
-    label: "Normal",
-    dot: "bg-slate-400",
-    badge: "border-slate-200 bg-slate-50 text-slate-600",
-  },
-  low: {
-    label: "Low",
-    dot: "bg-slate-300",
-    badge: "border-slate-200 bg-slate-50 text-slate-400",
-  },
+  receiving: { fill: "rgba(22,163,74,0.10)", border: "rgba(22,163,74,0.55)", text: "#15803d" },
+  staging: { fill: "rgba(217,119,6,0.10)", border: "rgba(217,119,6,0.55)", text: "#b45309" },
+  "static-storage": { fill: "rgba(71,85,105,0.10)", border: "rgba(71,85,105,0.50)", text: "#475569" },
+  "packing-station": { fill: "rgba(37,99,235,0.10)", border: "rgba(37,99,235,0.55)", text: "#1d4ed8" },
+  quarantine: { fill: "rgba(220,38,38,0.10)", border: "rgba(220,38,38,0.55)", text: "#b91c1c" },
+  "dynamic-storage": { fill: "rgba(13,148,136,0.10)", border: "rgba(13,148,136,0.55)", text: "#0f766e" },
+  shipping: { fill: "rgba(79,70,229,0.10)", border: "rgba(79,70,229,0.55)", text: "#4338ca" },
+  custom: { fill: "rgba(100,116,139,0.10)", border: "rgba(100,116,139,0.45)", text: "#475569" },
 }
 
-type PresetKey = "empty" | "u-shaped" | "through-flow"
-
-/* -------------------------------------------------------------------------- */
-/*                                  Helpers                                   */
-/* -------------------------------------------------------------------------- */
-
-function makeId() {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return crypto.randomUUID()
-  }
-  return `a-${Math.random().toString(36).slice(2, 10)}`
-}
-
-/** Snap a raw pixel value to the nearest grid junction, expressed in grid units. */
-function snapUnits(px: number) {
-  return Math.round(px / GRID)
-}
-
-/** Clamp a placed asset fully inside the canvas bounds. */
-function clampToBounds(x: number, y: number, w: number, h: number) {
-  return {
-    x: Math.max(0, Math.min(x, COLS - w)),
-    y: Math.max(0, Math.min(y, ROWS - h)),
-  }
-}
-
-/**
- * Auto-generate a warehouse location code from the grid quadrant.
- * Format: Row-Aisle-Shelf, e.g. "R-A1-S3".
- */
-function generateLocationCode(x: number, y: number) {
-  const aisleLetter = String.fromCharCode(65 + Math.floor(x / 8)) // A, B, C...
-  const rowNumber = Math.floor(y / 8) + 1 // 1-based row band
-  const shelf = Math.floor((x % 8) / 2) + 1 // shelf within the aisle
-  return `R-${aisleLetter}${rowNumber}-S${shelf}`
-}
-
-function buildAsset(type: AssetType, x: number, y: number): PlacedAsset {
-  const spec = ASSET_SPECS[type]
-  const pos = clampToBounds(x, y, spec.w, spec.h)
-  return {
-    id: makeId(),
-    type,
-    name: spec.label,
-    x: pos.x,
-    y: pos.y,
-    w: spec.w,
-    h: spec.h,
-    locationCode: generateLocationCode(pos.x, pos.y),
-    demandPriority: "normal",
-  }
-}
-
-function buildPreset(preset: PresetKey): PlacedAsset[] {
-  if (preset === "u-shaped") {
-    // Two dock doors side-by-side on the bottom wall.
-    const y = ROWS - 1
-    return [
-      { ...buildAsset("dock-in", 18, y), name: "Inbound Dock" },
-      { ...buildAsset("dock-out", 26, y), name: "Outbound Dock" },
-    ]
-  }
-  if (preset === "through-flow") {
-    // Inbound on the top wall, outbound on the bottom wall.
-    const midX = Math.floor((COLS - 4) / 2)
-    return [
-      { ...buildAsset("dock-in", midX, 0), name: "Inbound Dock" },
-      { ...buildAsset("dock-out", midX, ROWS - 1), name: "Outbound Dock" },
-    ]
-  }
-  return []
-}
-
-const PRESET_LABELS: Record<PresetKey, string> = {
-  empty: "Empty Grid",
+const FLOW_LABELS: Record<FlowPreset, string> = {
+  empty: "Empty Floor",
   "u-shaped": "U-Shaped Flow",
-  "through-flow": "Through-Flow (I-Shape)",
+  "i-shaped": "I-Shaped Flow (Through-Flow)",
+  "l-shaped": "L-Shaped Flow",
 }
 
 /* -------------------------------------------------------------------------- */
-/*                             Main component                                 */
+/*  Helpers                                                                   */
+/* -------------------------------------------------------------------------- */
+
+let idCounter = 0
+function makeId(type: EntityType) {
+  idCounter += 1
+  return `${type}-${Date.now().toString(36)}-${idCounter}`
+}
+
+function typeLabel(type: EntityType) {
+  return PALETTE_BY_TYPE[type]?.label ?? type
+}
+
+function clamp(v: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, v))
+}
+
+function pad(n: number) {
+  return String(n).padStart(2, "0")
+}
+
+let presetCounter = 0
+function entity(
+  category: "storage" | "zone",
+  type: EntityType,
+  x: number,
+  y: number,
+  overrides: Partial<FloorEntity> = {},
+): FloorEntity {
+  const base = PALETTE_BY_TYPE[type]
+  presetCounter += 1
+  return {
+    id: `${type}-preset-${presetCounter}`,
+    category,
+    type,
+    name: `${base.label} ${presetCounter}`,
+    x,
+    y,
+    w: base.w,
+    h: base.h,
+    row: category === "storage" ? "A" : undefined,
+    aisle: category === "storage" ? "01" : undefined,
+    shelvesCount: base.shelvesCount,
+    binsPerShelf: base.binsPerShelf,
+    ...overrides,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Preset blueprints                                                         */
+/* -------------------------------------------------------------------------- */
+
+function buildPreset(preset: FlowPreset): FloorEntity[] {
+  presetCounter = 0
+  if (preset === "empty") return []
+
+  if (preset === "u-shaped") {
+    return [
+      // Receiving & Shipping side-by-side on the bottom wall
+      entity("zone", "receiving", 2, 30, { name: "Receiving" }),
+      entity("zone", "shipping", 44, 30, { name: "Shipping" }),
+      // Staging adjacent above each dock
+      entity("zone", "staging", 3, 21, { name: "Inbound Staging" }),
+      entity("zone", "staging", 45, 21, { name: "Outbound Staging" }),
+      // Storage racks filling the center/back
+      entity("storage", "rack", 20, 4, { name: "Rack A1", row: "A", aisle: "01" }),
+      entity("storage", "rack", 20, 9, { name: "Rack A2", row: "A", aisle: "02" }),
+      entity("storage", "rack", 20, 14, { name: "Rack B1", row: "B", aisle: "01" }),
+      entity("storage", "rack", 32, 4, { name: "Rack C1", row: "C", aisle: "01" }),
+      entity("storage", "rack", 32, 9, { name: "Rack C2", row: "C", aisle: "02" }),
+      entity("storage", "rack", 32, 14, { name: "Rack D1", row: "D", aisle: "01" }),
+    ]
+  }
+
+  if (preset === "i-shaped") {
+    return [
+      // Receiving along the top wall, Shipping along the bottom wall
+      entity("zone", "receiving", 23, 2, { name: "Receiving" }),
+      entity("zone", "shipping", 23, 30, { name: "Shipping" }),
+      // Storage racks straight through the center
+      entity("storage", "rack", 8, 15, { name: "Rack A1", row: "A", aisle: "01" }),
+      entity("storage", "rack", 8, 20, { name: "Rack A2", row: "A", aisle: "02" }),
+      entity("storage", "rack", 26, 15, { name: "Rack B1", row: "B", aisle: "01" }),
+      entity("storage", "rack", 26, 20, { name: "Rack B2", row: "B", aisle: "02" }),
+      entity("storage", "rack", 44, 15, { name: "Rack C1", row: "C", aisle: "01" }),
+      entity("storage", "rack", 44, 20, { name: "Rack C2", row: "C", aisle: "02" }),
+    ]
+  }
+
+  // l-shaped: Receiving on the left wall, Shipping on the bottom wall
+  return [
+    entity("zone", "receiving", 2, 4, { name: "Receiving" }),
+    entity("zone", "shipping", 40, 30, { name: "Shipping" }),
+    entity("zone", "staging", 2, 14, { name: "Staging" }),
+    entity("storage", "rack", 20, 4, { name: "Rack A1", row: "A", aisle: "01" }),
+    entity("storage", "rack", 30, 4, { name: "Rack B1", row: "B", aisle: "01" }),
+    entity("storage", "rack", 20, 9, { name: "Rack A2", row: "A", aisle: "02" }),
+    entity("storage", "rack", 30, 9, { name: "Rack B2", row: "B", aisle: "02" }),
+    entity("storage", "rack", 20, 20, { name: "Rack C1", row: "C", aisle: "01" }),
+    entity("storage", "rack", 30, 20, { name: "Rack C2", row: "C", aisle: "02" }),
+  ]
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Palette (draggable) item                                                  */
+/* -------------------------------------------------------------------------- */
+
+function PaletteRow({
+  item,
+  category,
+}: {
+  item: PaletteItem
+  category: "storage" | "zone"
+}) {
+  const Icon = item.icon
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(
+          "application/x-wms-entity",
+          JSON.stringify({ type: item.type, category }),
+        )
+        e.dataTransfer.effectAllowed = "copy"
+      }}
+      className="flex cursor-grab items-center gap-2.5 rounded-md border border-border bg-card px-2.5 py-2 text-sm text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent active:cursor-grabbing"
+    >
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+        <Icon className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+      <span className="shrink-0 text-xs text-muted-foreground">
+        {item.w}×{item.h}
+      </span>
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Canvas entity                                                             */
+/* -------------------------------------------------------------------------- */
+
+function EntityBlock({
+  ent,
+  selected,
+  onPointerDown,
+}: {
+  ent: FloorEntity
+  selected: boolean
+  onPointerDown: (e: React.PointerEvent, ent: FloorEntity) => void
+}) {
+  const style: React.CSSProperties = {
+    left: ent.x * GRID,
+    top: ent.y * GRID,
+    width: ent.w * GRID,
+    height: ent.h * GRID,
+  }
+
+  if (ent.category === "zone") {
+    const z = ZONE_STYLES[ent.type as ZoneType]
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={`${ent.name} zone`}
+        onPointerDown={(e) => onPointerDown(e, ent)}
+        style={{
+          ...style,
+          backgroundColor: z.fill,
+          borderColor: selected ? "var(--color-primary)" : z.border,
+          zIndex: selected ? 30 : 5,
+        }}
+        className={cn(
+          "absolute cursor-move touch-none select-none rounded-md border-2 border-dashed",
+          selected && "ring-2 ring-primary ring-offset-1 ring-offset-background",
+        )}
+      >
+        <span
+          className="pointer-events-none absolute left-1.5 top-1 text-[10px] font-semibold uppercase tracking-wide"
+          style={{ color: z.text }}
+        >
+          {ent.name}
+        </span>
+      </div>
+    )
+  }
+
+  // storage
+  const shelves = Math.max(1, ent.shelvesCount ?? 1)
+  const bins = Math.max(1, ent.binsPerShelf ?? 1)
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={`${ent.name} storage`}
+      onPointerDown={(e) => onPointerDown(e, ent)}
+      style={{ ...style, zIndex: selected ? 30 : 15 }}
+      className={cn(
+        "absolute cursor-move touch-none select-none overflow-hidden rounded-[3px] border bg-card shadow-sm transition-shadow",
+        selected
+          ? "border-primary ring-2 ring-primary ring-offset-1 ring-offset-background"
+          : "border-slate-400 hover:border-slate-500",
+      )}
+    >
+      {/* interior RASB dividers: shelves = columns, bins = rows */}
+      <div
+        className="pointer-events-none absolute inset-0 grid"
+        style={{
+          gridTemplateColumns: `repeat(${shelves}, 1fr)`,
+          gridTemplateRows: `repeat(${bins}, 1fr)`,
+        }}
+      >
+        {Array.from({ length: shelves * bins }).map((_, i) => (
+          <div key={i} className="border-[0.5px] border-slate-300/70" />
+        ))}
+      </div>
+      <span className="pointer-events-none absolute left-1 top-0.5 text-[9px] font-semibold leading-none text-slate-600">
+        {ent.name}
+      </span>
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Main component                                                            */
 /* -------------------------------------------------------------------------- */
 
 export default function WarehouseLayoutEditor() {
-  const [assets, setAssets] = useState<PlacedAsset[]>(() =>
+  const [entities, setEntities] = useState<FloorEntity[]>(() =>
     buildPreset("u-shaped"),
   )
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [preset, setPreset] = useState<PresetKey>("u-shaped")
-  const [dragOver, setDragOver] = useState(false)
+  const [isSaved, setIsSaved] = useState(false)
+  const [preset, setPreset] = useState<FlowPreset>("u-shaped")
 
-  const canvasRef = useRef<HTMLDivElement | null>(null)
-  // Pointer-drag bookkeeping for moving assets already on the canvas.
-  const moveState = useRef<{
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const dragState = useRef<{
     id: string
-    offsetX: number // pointer offset from asset origin, in px
+    pointerId: number
+    offsetX: number // px within entity
     offsetY: number
     moved: boolean
   } | null>(null)
 
   const selected = useMemo(
-    () => assets.find((a) => a.id === selectedId) ?? null,
-    [assets, selectedId],
+    () => entities.find((e) => e.id === selectedId) ?? null,
+    [entities, selectedId],
   )
 
-  /* ----------------------------- Preset change ---------------------------- */
-
-  const handlePresetChange = useCallback((value: string) => {
-    const key = value as PresetKey
-    setPreset(key)
-    setAssets(buildPreset(key))
-    setSelectedId(null)
+  const markUnsaved = useCallback(() => {
+    setIsSaved(false)
+    setEntities((prev) =>
+      prev.some((e) => e.generatedCodes?.length)
+        ? prev.map((e) => (e.generatedCodes ? { ...e, generatedCodes: undefined } : e))
+        : prev,
+    )
   }, [])
 
-  /* -------------------- Drop from sidebar (HTML5 DnD) --------------------- */
-
-  const handleCanvasDrop = useCallback((e: React.DragEvent) => {
+  /* ----- add via drag-and-drop from palette ----- */
+  const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault()
-    setDragOver(false)
-    const type = e.dataTransfer.getData("application/asset-type") as AssetType
-    if (!type || !ASSET_SPECS[type]) return
-    const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const spec = ASSET_SPECS[type]
-    // Center the asset under the cursor, then snap.
-    const rawX = e.clientX - rect.left - (spec.w * GRID) / 2
-    const rawY = e.clientY - rect.top - (spec.h * GRID) / 2
-    const asset = buildAsset(type, snapUnits(rawX), snapUnits(rawY))
-    setAssets((prev) => [...prev, asset])
-    setSelectedId(asset.id)
+    const raw = e.dataTransfer.getData("application/x-wms-entity")
+    if (!raw || !canvasRef.current) return
+    let parsed: { type: EntityType; category: "storage" | "zone" }
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return
+    }
+    const base = PALETTE_BY_TYPE[parsed.type]
+    const rect = canvasRef.current.getBoundingClientRect()
+    const scrollLeft = canvasRef.current.scrollLeft
+    const scrollTop = canvasRef.current.scrollTop
+    const px = e.clientX - rect.left + scrollLeft
+    const py = e.clientY - rect.top + scrollTop
+    // snap top-left to nearest grid crosshair, centering the drop point
+    const gx = clamp(Math.round(px / GRID - base.w / 2), 0, CANVAS_W - base.w)
+    const gy = clamp(Math.round(py / GRID - base.h / 2), 0, CANVAS_H - base.h)
+
+    const newEnt: FloorEntity = {
+      id: makeId(parsed.type),
+      category: parsed.category,
+      type: parsed.type,
+      name: base.label,
+      x: gx,
+      y: gy,
+      w: base.w,
+      h: base.h,
+      row: parsed.category === "storage" ? "A" : undefined,
+      aisle: parsed.category === "storage" ? "01" : undefined,
+      shelvesCount: base.shelvesCount,
+      binsPerShelf: base.binsPerShelf,
+    }
+    setEntities((prev) => [...prev, newEnt])
+    setSelectedId(newEnt.id)
+    setIsSaved(false)
   }, [])
 
-  /* ------------------- Move existing asset (pointer events) --------------- */
-
-  const handleAssetPointerDown = useCallback(
-    (e: React.PointerEvent, asset: PlacedAsset) => {
+  /* ----- move existing entity via pointer events ----- */
+  const handleEntityPointerDown = useCallback(
+    (e: React.PointerEvent, ent: FloorEntity) => {
       e.stopPropagation()
-      setSelectedId(asset.id)
-      const rect = canvasRef.current?.getBoundingClientRect()
-      if (!rect) return
-      moveState.current = {
-        id: asset.id,
-        offsetX: e.clientX - (rect.left + asset.x * GRID),
-        offsetY: e.clientY - (rect.top + asset.y * GRID),
+      setSelectedId(ent.id)
+      const target = e.currentTarget as HTMLElement
+      target.setPointerCapture(e.pointerId)
+      const rect = target.getBoundingClientRect()
+      dragState.current = {
+        id: ent.id,
+        pointerId: e.pointerId,
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top,
         moved: false,
       }
-      ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
     },
     [],
   )
 
-  const handleAssetPointerMove = useCallback((e: React.PointerEvent) => {
-    const state = moveState.current
-    if (!state) return
-    const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return
-    state.moved = true
-    setAssets((prev) =>
-      prev.map((a) => {
-        if (a.id !== state.id) return a
-        const rawX = e.clientX - rect.left - state.offsetX
-        const rawY = e.clientY - rect.top - state.offsetY
-        const snapped = clampToBounds(
-          snapUnits(rawX),
-          snapUnits(rawY),
-          a.w,
-          a.h,
-        )
-        return {
-          ...a,
-          x: snapped.x,
-          y: snapped.y,
-          locationCode: generateLocationCode(snapped.x, snapped.y),
-        }
-      }),
-    )
+  const handleEntityPointerMove = useCallback((e: React.PointerEvent) => {
+    const drag = dragState.current
+    if (!drag || drag.pointerId !== e.pointerId || !canvasRef.current) return
+    const rect = canvasRef.current.getBoundingClientRect()
+    const scrollLeft = canvasRef.current.scrollLeft
+    const scrollTop = canvasRef.current.scrollTop
+    const px = e.clientX - rect.left + scrollLeft - drag.offsetX
+    const py = e.clientY - rect.top + scrollTop - drag.offsetY
+    setEntities((prev) => {
+      let changed = false
+      const next = prev.map((ent) => {
+        if (ent.id !== drag.id) return ent
+        const gx = clamp(Math.round(px / GRID), 0, CANVAS_W - ent.w)
+        const gy = clamp(Math.round(py / GRID), 0, CANVAS_H - ent.h)
+        if (gx === ent.x && gy === ent.y) return ent
+        changed = true
+        return { ...ent, x: gx, y: gy }
+      })
+      if (changed && dragState.current) dragState.current.moved = true
+      return changed ? next : prev
+    })
   }, [])
 
-  const handleAssetPointerUp = useCallback((e: React.PointerEvent) => {
-    if (moveState.current) {
-      try {
-        ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
-      } catch {
-        /* no-op */
-      }
-    }
-    moveState.current = null
-  }, [])
+  const handleEntityPointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const drag = dragState.current
+      if (!drag || drag.pointerId !== e.pointerId) return
+      const didMove = drag.moved
+      dragState.current = null
+      if (didMove) markUnsaved()
+    },
+    [markUnsaved],
+  )
 
-  /* ----------------------------- Inspector -------------------------------- */
-
+  /* ----- inspector edits ----- */
   const updateSelected = useCallback(
-    (patch: Partial<PlacedAsset>) => {
+    (patch: Partial<FloorEntity>) => {
       if (!selectedId) return
-      setAssets((prev) =>
-        prev.map((a) => (a.id === selectedId ? { ...a, ...patch } : a)),
+      setEntities((prev) =>
+        prev.map((e) =>
+          e.id === selectedId ? { ...e, ...patch, generatedCodes: undefined } : e,
+        ),
       )
+      setIsSaved(false)
     },
     [selectedId],
   )
 
   const deleteSelected = useCallback(() => {
     if (!selectedId) return
-    setAssets((prev) => prev.filter((a) => a.id !== selectedId))
+    setEntities((prev) => prev.filter((e) => e.id !== selectedId))
     setSelectedId(null)
+    setIsSaved(false)
   }, [selectedId])
 
-  /* ------------------------------- Render --------------------------------- */
+  /* ----- presets ----- */
+  const applyPreset = useCallback((p: FlowPreset) => {
+    setPreset(p)
+    setEntities(buildPreset(p))
+    setSelectedId(null)
+    setIsSaved(false)
+  }, [])
+
+  /* ----- save: generate location codes ----- */
+  const handleSave = useCallback(() => {
+    setEntities((prev) =>
+      prev.map((ent) => {
+        if (ent.category !== "storage") return ent
+        const row = ent.row?.trim() || "A"
+        const aisle = ent.aisle?.trim() || "01"
+        const shelves = Math.max(1, ent.shelvesCount ?? 1)
+        const bins = Math.max(1, ent.binsPerShelf ?? 1)
+        const codes: string[] = []
+        for (let s = 1; s <= shelves; s++) {
+          for (let b = 1; b <= bins; b++) {
+            codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}`)
+          }
+        }
+        return { ...ent, generatedCodes: codes }
+      }),
+    )
+    setIsSaved(true)
+  }, [])
+
+  const storageCount = entities.filter((e) => e.category === "storage").length
+  const zoneCount = entities.length - storageCount
+  const totalBins = entities.reduce(
+    (sum, e) =>
+      e.category === "storage"
+        ? sum + Math.max(1, e.shelvesCount ?? 1) * Math.max(1, e.binsPerShelf ?? 1)
+        : sum,
+    0,
+  )
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Header bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border bg-background px-6">
-        <div className="flex min-w-0 items-center gap-2">
-          <Warehouse className="size-4 shrink-0 text-muted-foreground" />
+    <div className="flex h-full min-h-0 w-full flex-col bg-background">
+      {/* ---------------------------------------------------------------- */}
+      {/* Header bar                                                        */}
+      {/* ---------------------------------------------------------------- */}
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
           <h1 className="truncate text-sm font-semibold text-foreground">
-            Floor Layout
+            Warehouse Floor Designer
           </h1>
-          <Separator orientation="vertical" className="mx-1 h-4" />
-          <span className="truncate text-sm text-muted-foreground">
-            Warehouse A · Ground Level
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <Label
-            htmlFor="preset"
-            className="hidden text-xs font-medium text-muted-foreground sm:block"
+          <Badge
+            variant={isSaved ? "default" : "secondary"}
+            className={cn(
+              "gap-1",
+              isSaved ? "bg-emerald-600 text-white hover:bg-emerald-600" : "",
+            )}
           >
-            Template
-          </Label>
-          <Select value={preset} onValueChange={handlePresetChange}>
-            <SelectTrigger id="preset" size="sm" className="w-52">
-              <SelectValue />
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                isSaved ? "bg-white" : "bg-amber-500",
+              )}
+            />
+            {isSaved ? "Saved" : "Unsaved changes"}
+          </Badge>
+        </div>
+
+        <div className="ml-auto flex items-center gap-2">
+          <Select value={preset} onValueChange={(v) => applyPreset(v as FlowPreset)}>
+            <SelectTrigger className="h-9 w-[220px]" aria-label="Layout template preset">
+              <SelectValue placeholder="Select template" />
             </SelectTrigger>
             <SelectContent>
-              {(Object.keys(PRESET_LABELS) as PresetKey[]).map((key) => (
-                <SelectItem key={key} value={key}>
-                  {PRESET_LABELS[key]}
-                </SelectItem>
-              ))}
+              <SelectGroup>
+                {(Object.keys(FLOW_LABELS) as FlowPreset[]).map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {FLOW_LABELS[p]}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
             </SelectContent>
           </Select>
+
+          <Button onClick={handleSave} disabled={isSaved} className="h-9">
+            <Save data-icon="inline-start" />
+            Save Layout
+          </Button>
         </div>
       </header>
 
-      {/* Body: sidebar | canvas | inspector */}
+      {/* ---------------------------------------------------------------- */}
+      {/* Body: left sidebar / canvas / inspector                           */}
+      {/* ---------------------------------------------------------------- */}
       <div className="flex min-h-0 flex-1">
         {/* Left utility sidebar */}
-        <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-background">
-          <div className="border-b border-border px-4 py-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Asset Library
-            </h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Drag onto the floor to place.
-            </p>
+        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-card">
+          <div className="flex h-10 shrink-0 items-center border-b border-border px-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Asset Library
           </div>
-          <div className="flex flex-col gap-2 overflow-y-auto p-3">
-            {ASSET_ORDER.map((type) => {
-              const spec = ASSET_SPECS[type]
-              const Icon = spec.icon
-              return (
-                <div
-                  key={type}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData("application/asset-type", type)
-                    e.dataTransfer.effectAllowed = "copy"
-                  }}
-                  className="group flex cursor-grab items-center gap-3 rounded-md border border-border bg-card px-3 py-2.5 transition-colors hover:border-primary/50 hover:bg-accent active:cursor-grabbing"
-                >
-                  <div
-                    className={cn(
-                      "flex size-8 shrink-0 items-center justify-center rounded-md border",
-                      spec.fill,
-                    )}
-                  >
-                    <Icon className="size-4" />
+          <ScrollArea className="flex-1">
+            <Accordion
+              type="multiple"
+              defaultValue={["storage", "zones"]}
+              className="px-2 py-1"
+            >
+              <AccordionItem value="storage" className="border-b-0">
+                <AccordionTrigger className="px-2 text-sm hover:no-underline">
+                  Storage Mediums
+                </AccordionTrigger>
+                <AccordionContent className="pb-2">
+                  <div className="flex flex-col gap-1.5">
+                    {STORAGE_ITEMS.map((item) => (
+                      <PaletteRow key={item.type} item={item} category="storage" />
+                    ))}
                   </div>
-                  <div className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {spec.label}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {spec.w} × {spec.h} units
-                    </span>
+                </AccordionContent>
+              </AccordionItem>
+
+              <AccordionItem value="zones" className="border-b-0">
+                <AccordionTrigger className="px-2 text-sm hover:no-underline">
+                  Warehouse Zones
+                </AccordionTrigger>
+                <AccordionContent className="pb-2">
+                  <div className="flex flex-col gap-1.5">
+                    {ZONE_ITEMS.map((item) => (
+                      <PaletteRow key={item.type} item={item} category="zone" />
+                    ))}
                   </div>
-                </div>
-              )
-            })}
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          </ScrollArea>
+          <div className="shrink-0 border-t border-border p-3 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1.5">
+              <MousePointer2 className="size-3.5" />
+              Drag items onto the floor
+            </div>
           </div>
         </aside>
 
-        {/* Central visual canvas */}
-        <div className="min-w-0 flex-1 overflow-auto bg-muted/40 p-6">
+        {/* Central grid canvas */}
+        <div className="relative flex min-w-0 flex-1 flex-col bg-muted/40">
           <div
             ref={canvasRef}
             onDragOver={(e) => {
               e.preventDefault()
               e.dataTransfer.dropEffect = "copy"
-              if (!dragOver) setDragOver(true)
             }}
-            onDragLeave={(e) => {
-              if (e.currentTarget === e.target) setDragOver(false)
-            }}
-            onDrop={handleCanvasDrop}
+            onDrop={handleDrop}
+            onPointerMove={handleEntityPointerMove}
+            onPointerUp={handleEntityPointerUp}
             onPointerDown={() => setSelectedId(null)}
-            className={cn(
-              "relative shrink-0 rounded-md border bg-white shadow-sm transition-colors",
-              dragOver ? "border-primary" : "border-slate-300",
-            )}
-            style={{
-              width: COLS * GRID,
-              height: ROWS * GRID,
-              backgroundImage:
-                "linear-gradient(to right, rgb(226 232 240) 1px, transparent 1px), linear-gradient(to bottom, rgb(226 232 240) 1px, transparent 1px)",
-              backgroundSize: `${GRID}px ${GRID}px`,
-            }}
+            className="relative flex-1 overflow-auto"
           >
-            {assets.map((asset) => {
-              const spec = ASSET_SPECS[asset.type]
-              const Icon = spec.icon
-              const isSelected = asset.id === selectedId
-              return (
-                <div
-                  key={asset.id}
-                  onPointerDown={(e) => handleAssetPointerDown(e, asset)}
-                  onPointerMove={handleAssetPointerMove}
-                  onPointerUp={handleAssetPointerUp}
-                  className={cn(
-                    "absolute flex cursor-grab touch-none select-none flex-col justify-center overflow-hidden rounded-md border shadow-sm transition-shadow active:cursor-grabbing",
-                    spec.fill,
-                    isSelected
-                      ? "z-10 border-indigo-500 ring-2 ring-indigo-500/40"
-                      : "hover:shadow-md",
-                  )}
-                  style={{
-                    left: asset.x * GRID,
-                    top: asset.y * GRID,
-                    width: asset.w * GRID,
-                    height: asset.h * GRID,
-                  }}
-                >
-                  <div className="flex items-center gap-1.5 px-2">
-                    <Icon className="size-3.5 shrink-0" />
-                    <span className="truncate text-xs font-semibold">
-                      {asset.name}
-                    </span>
-                    <span
-                      className={cn(
-                        "ml-auto size-2 shrink-0 rounded-full",
-                        PRIORITY_META[asset.demandPriority].dot,
-                      )}
-                      aria-hidden
-                    />
-                  </div>
-                  {asset.h > 1 && (
-                    <span className="truncate px-2 font-mono text-[10px] opacity-70">
-                      {asset.locationCode}
-                    </span>
-                  )}
-                </div>
-              )
-            })}
+            <div
+              className="relative"
+              style={{
+                width: CANVAS_W * GRID,
+                height: CANVAS_H * GRID,
+                margin: 24,
+                backgroundColor: "#ffffff",
+                backgroundImage:
+                  "linear-gradient(to right, #e2e8f0 1px, transparent 1px), linear-gradient(to bottom, #e2e8f0 1px, transparent 1px)",
+                backgroundSize: `${GRID}px ${GRID}px`,
+                boxShadow: "0 0 0 1px #cbd5e1",
+              }}
+            >
+              {entities.map((ent) => (
+                <EntityBlock
+                  key={ent.id}
+                  ent={ent}
+                  selected={ent.id === selectedId}
+                  onPointerDown={handleEntityPointerDown}
+                />
+              ))}
+            </div>
+          </div>
 
-            {assets.length === 0 && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-400">
-                <MousePointerSquareDashed className="size-6" />
-                <p className="text-sm font-medium">Empty floor</p>
-                <p className="text-xs">Drag an asset from the library to begin.</p>
-              </div>
-            )}
+          {/* Status strip */}
+          <div className="flex h-8 shrink-0 items-center gap-4 border-t border-border bg-card px-4 text-xs text-muted-foreground">
+            <span>{storageCount} storage</span>
+            <span>{zoneCount} zones</span>
+            <span>{totalBins} bin locations</span>
+            <span className="ml-auto">
+              Grid: 20px · {CANVAS_W}×{CANVAS_H} units
+            </span>
           </div>
         </div>
 
         {/* Right inspector tray */}
-        {selected ? (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-background">
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Inspector
-              </h2>
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {selected.locationCode}
-              </Badge>
-            </div>
-
-            <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
-              {/* Type summary */}
-              <div className="flex items-center gap-3">
-                <div
-                  className={cn(
-                    "flex size-9 items-center justify-center rounded-md border",
-                    ASSET_SPECS[selected.type].fill,
-                  )}
-                >
-                  {(() => {
-                    const Icon = ASSET_SPECS[selected.type].icon
-                    return <Icon className="size-4" />
-                  })()}
-                </div>
-                <div className="flex flex-col">
-                  <span className="text-sm font-medium text-foreground">
-                    {ASSET_SPECS[selected.type].label}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {selected.w} × {selected.h} units · ({selected.x},{" "}
-                    {selected.y})
-                  </span>
-                </div>
-              </div>
-
-              <Separator />
-
-              {/* Name */}
-              <div className="flex flex-col gap-2">
-                <Label htmlFor="asset-name" className="text-xs">
-                  Asset name
-                </Label>
-                <Input
-                  id="asset-name"
-                  value={selected.name}
-                  onChange={(e) => updateSelected({ name: e.target.value })}
-                  placeholder="Asset name"
-                />
-              </div>
-
-              {/* Demand priority */}
-              <div className="flex flex-col gap-2">
-                <Label className="text-xs">Demand priority</Label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(["high", "normal", "low"] as DemandPriority[]).map((p) => {
-                    const active = selected.demandPriority === p
-                    return (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => updateSelected({ demandPriority: p })}
-                        className={cn(
-                          "flex items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors",
-                          active
-                            ? "border-primary bg-primary/5 text-foreground"
-                            : "border-border bg-card text-muted-foreground hover:bg-accent",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "size-2 rounded-full",
-                            PRIORITY_META[p].dot,
-                          )}
-                        />
-                        {PRIORITY_META[p].label}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <Separator />
-
-              {/* Meta */}
-              <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">Location code</span>
-                  <span className="font-mono font-medium text-foreground">
-                    {selected.locationCode}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">Priority</span>
-                  <Badge
-                    variant="outline"
-                    className={cn(
-                      "text-[10px]",
-                      PRIORITY_META[selected.demandPriority].badge,
-                    )}
-                  >
-                    {PRIORITY_META[selected.demandPriority].label}
-                  </Badge>
-                </div>
-              </div>
-            </div>
-
-            <div className="border-t border-border p-4">
-              <Button
-                variant="outline"
-                onClick={deleteSelected}
-                className="w-full text-destructive hover:bg-destructive/5 hover:text-destructive"
-              >
-                <Trash2 data-icon="inline-start" />
-                Delete asset
-              </Button>
-            </div>
-          </aside>
-        ) : (
-          <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-background">
-            <div className="border-b border-border px-4 py-3">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Inspector
-              </h2>
-            </div>
+        <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-card">
+          <div className="flex h-10 shrink-0 items-center border-b border-border px-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Inspector
+          </div>
+          {selected ? (
+            <Inspector
+              key={selected.id}
+              ent={selected}
+              isSaved={isSaved}
+              onChange={updateSelected}
+              onDelete={deleteSelected}
+            />
+          ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-              <div className="flex size-10 items-center justify-center rounded-md border border-dashed border-border text-muted-foreground">
-                <Info className="size-4" />
-              </div>
-              <p className="text-sm font-medium text-foreground">
-                No asset selected
-              </p>
-              <p className="text-pretty text-xs text-muted-foreground">
-                Select an item on the floor to edit its name, priority, and
-                location.
+              <span className="flex size-10 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                <MousePointer2 className="size-5" />
+              </span>
+              <p className="text-sm font-medium text-foreground">No selection</p>
+              <p className="text-xs text-muted-foreground">
+                Select an asset or zone on the floor to edit its properties.
               </p>
             </div>
-          </aside>
-        )}
+          )}
+        </aside>
+      </div>
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Inspector tray                                                            */
+/* -------------------------------------------------------------------------- */
+
+function Inspector({
+  ent,
+  isSaved,
+  onChange,
+  onDelete,
+}: {
+  ent: FloorEntity
+  isSaved: boolean
+  onChange: (patch: Partial<FloorEntity>) => void
+  onDelete: () => void
+}) {
+  const isStorage = ent.category === "storage"
+  const binCount =
+    Math.max(1, ent.shelvesCount ?? 1) * Math.max(1, ent.binsPerShelf ?? 1)
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ScrollArea className="flex-1">
+        <div className="flex flex-col gap-5 p-4">
+          {/* identity */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="capitalize">
+                {ent.category}
+              </Badge>
+              <span className="text-xs text-muted-foreground">
+                {typeLabel(ent.type)}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="ent-name">Name</Label>
+              <Input
+                id="ent-name"
+                value={ent.name}
+                onChange={(e) => onChange({ name: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* geometry */}
+          <div className="flex flex-col gap-2">
+            <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+              Placement (grid units)
+            </Label>
+            <div className="grid grid-cols-4 gap-2 text-center">
+              {(["x", "y", "w", "h"] as const).map((k) => (
+                <div
+                  key={k}
+                  className="rounded-md border border-border bg-muted/40 py-1.5"
+                >
+                  <div className="text-[10px] uppercase text-muted-foreground">
+                    {k}
+                  </div>
+                  <div className="text-sm font-semibold tabular-nums text-foreground">
+                    {ent[k]}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {isStorage && (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-3">
+                <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+                  RASB Hierarchy
+                </Label>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="ent-row" className="text-xs font-normal">
+                      Row
+                    </Label>
+                    <Input
+                      id="ent-row"
+                      value={ent.row ?? ""}
+                      onChange={(e) =>
+                        onChange({ row: e.target.value.toUpperCase() })
+                      }
+                      placeholder="A"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="ent-aisle" className="text-xs font-normal">
+                      Aisle
+                    </Label>
+                    <Input
+                      id="ent-aisle"
+                      value={ent.aisle ?? ""}
+                      onChange={(e) => onChange({ aisle: e.target.value })}
+                      placeholder="01"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="ent-shelves" className="text-xs font-normal">
+                      Shelves
+                    </Label>
+                    <Input
+                      id="ent-shelves"
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={ent.shelvesCount ?? 1}
+                      onChange={(e) =>
+                        onChange({
+                          shelvesCount: clamp(Number(e.target.value) || 1, 1, 12),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="ent-bins" className="text-xs font-normal">
+                      Bins / shelf
+                    </Label>
+                    <Input
+                      id="ent-bins"
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={ent.binsPerShelf ?? 1}
+                      onChange={(e) =>
+                        onChange({
+                          binsPerShelf: clamp(Number(e.target.value) || 1, 1, 12),
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {binCount} bin location{binCount === 1 ? "" : "s"} in this unit.
+                </p>
+              </div>
+
+              {/* Post-save QR phase */}
+              {isSaved && ent.generatedCodes && ent.generatedCodes.length > 0 && (
+                <>
+                  <Separator />
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+                        Location Codes
+                      </Label>
+                      <Badge variant="secondary" className="gap-1">
+                        <QrCode className="size-3" />
+                        QR Ready
+                      </Badge>
+                    </div>
+
+                    <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 p-3">
+                      <div className="grid size-12 shrink-0 grid-cols-4 grid-rows-4 gap-px rounded-sm bg-slate-900 p-1">
+                        {Array.from({ length: 16 }).map((_, i) => (
+                          <div
+                            key={i}
+                            className={cn(
+                              "rounded-[1px]",
+                              (i * 7 + 3) % 3 === 0 ? "bg-slate-900" : "bg-white",
+                            )}
+                          />
+                        ))}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-foreground">
+                          Auto-Generated QR Code
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {ent.generatedCodes.length} labels ready to print
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-md border border-border bg-background p-1">
+                      {ent.generatedCodes.map((code) => (
+                        <div
+                          key={code}
+                          className="flex items-center justify-between rounded-[3px] px-2 py-1 font-mono text-xs text-foreground hover:bg-muted"
+                        >
+                          <span>{code}</span>
+                          <QrCode className="size-3 text-muted-foreground" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {!isSaved && (
+                <p className="rounded-md border border-dashed border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+                  Save the layout to generate{" "}
+                  <span className="font-mono">Row-Aisle-Shelf-Bin</span> location
+                  codes and printable QR labels.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </ScrollArea>
+
+      <div className="shrink-0 border-t border-border p-3">
+        <Button
+          variant="outline"
+          onClick={onDelete}
+          className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+        >
+          <Trash2 data-icon="inline-start" />
+          Delete {ent.category === "zone" ? "Zone" : "Asset"}
+        </Button>
       </div>
     </div>
   )
