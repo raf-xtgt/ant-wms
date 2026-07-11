@@ -5,6 +5,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import engine
 from app.routers import health, auth, tenants
+from app.routers import app_nwms_warehouse_router
+from app.routers import app_nwms_wh_floor_router
+from app.routers import app_nwms_wh_layout_node_router
+from app.routers import app_nwms_wh_layout_node_location_router
+from app.routers import app_nwms_product_router
+from app.routers import app_nwms_inventory_batch_router
+from app.routers import app_nwms_inventory_router
+from app.routers import app_nwms_grn_router
+from app.routers import app_nwms_grn_item_router
+from app.routers import app_nwms_order_router
+from app.routers import app_nwms_order_item_router
+from app.routers import app_nwms_picking_route_router
+from app.routers import app_nwms_picking_step_router
+from app.routers import app_nwms_data_import_job_router
+from app.routers import app_nwms_shuffle_task_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -34,6 +49,31 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=url_prefix, tags=["system"])
     app.include_router(auth.router, prefix="/auth", tags=["auth"])
     app.include_router(tenants.router, prefix="/tenants", tags=["tenants"])
+
+    # Domain 2: Warehouse Floor & Layout
+    app.include_router(app_nwms_warehouse_router.router, prefix=url_prefix, tags=["warehouses"])
+    app.include_router(app_nwms_wh_floor_router.router, prefix=url_prefix, tags=["warehouse-floors"])
+    app.include_router(app_nwms_wh_layout_node_router.router, prefix=url_prefix, tags=["warehouse-layout-nodes"])
+    app.include_router(app_nwms_wh_layout_node_location_router.router, prefix=url_prefix, tags=["warehouse-layout-node-locations"])
+
+    # Domain 3: Products & Inventory
+    app.include_router(app_nwms_product_router.router, prefix=url_prefix, tags=["products"])
+    app.include_router(app_nwms_inventory_batch_router.router, prefix=url_prefix, tags=["inventory-batches"])
+    app.include_router(app_nwms_inventory_router.router, prefix=url_prefix, tags=["inventory"])
+
+    # Domain 4: Goods Allocation
+    app.include_router(app_nwms_grn_router.router, prefix=url_prefix, tags=["goods-received-notes"])
+    app.include_router(app_nwms_grn_item_router.router, prefix=url_prefix, tags=["grn-items"])
+
+    # Domain 5: Order Fulfillment
+    app.include_router(app_nwms_order_router.router, prefix=url_prefix, tags=["orders"])
+    app.include_router(app_nwms_order_item_router.router, prefix=url_prefix, tags=["order-items"])
+    app.include_router(app_nwms_picking_route_router.router, prefix=url_prefix, tags=["picking-routes"])
+    app.include_router(app_nwms_picking_step_router.router, prefix=url_prefix, tags=["picking-steps"])
+
+    # Domain 6: Agent Activity
+    app.include_router(app_nwms_data_import_job_router.router, prefix=url_prefix, tags=["data-import-jobs"])
+    app.include_router(app_nwms_shuffle_task_router.router, prefix=url_prefix, tags=["shuffle-tasks"])
 
     return app
 
