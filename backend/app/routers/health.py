@@ -3,7 +3,7 @@ from sqlalchemy import text
 
 from app.dependencies import DbDep
 
-router = APIRouter()
+router = APIRouter(prefix="/health", tags=["health"])
 
 @router.get("", status_code=status.HTTP_200_OK)
 async def health_check(db: DbDep):
