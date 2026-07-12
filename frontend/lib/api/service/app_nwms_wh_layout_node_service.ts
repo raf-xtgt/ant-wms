@@ -4,6 +4,7 @@ import type {
   WhLayoutNodeCreate,
   WhLayoutNodeUpdate,
   WhLayoutNodeResponse,
+  WhLayoutNodeSync,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/wh-layout-nodes`;
@@ -32,5 +33,9 @@ export const whLayoutNodeService = {
 
   delete(guid: string) {
     return apiFetch<null>(`${BASE}/${guid}`, { method: "DELETE" });
+  },
+
+  sync(payload: WhLayoutNodeSync) {
+    return apiFetch<WhLayoutNodeResponse[]>(`${BASE}/sync`, { method: "POST", body: payload });
   },
 };

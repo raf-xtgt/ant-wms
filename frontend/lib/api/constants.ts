@@ -10,4 +10,4 @@ export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "https://990
  * CRUD endpoint prefix — all table routers are mounted under this path.
  * Maps to `url_prefix = "/api/mda"` in backend/main.py.
  */
-export const API_MDA_PREFIX = `${API_BASE_URL}/api/mda`;
+export const API_MDA_PREFIX = `${API_BASE_URL}/api/nwms`;

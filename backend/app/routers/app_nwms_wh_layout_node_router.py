@@ -7,6 +7,7 @@ from app.schemas.app_nwms_wh_layout_node_schema import (
     WhLayoutNodeCreate,
     WhLayoutNodeUpdate,
     WhLayoutNodeResponse,
+    WhLayoutNodeSync,
 )
 from app.services.app_nwms_wh_layout_node_service import WhLayoutNodeService
 
@@ -65,3 +66,24 @@ async def delete_layout_node(node_guid: uuid.UUID, db: DbDep, tenant_guid: Tenan
     deleted = await service.delete(node_guid, tenant_guid)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layout node not found")
+
+
+@router.post("/sync", response_model=list[WhLayoutNodeResponse])
+async def sync_layout_nodes(
+    payload: WhLayoutNodeSync,
+    db: DbDep,
+    tenant_guid: TenantDep,
+):
+    """Frictionless sync: drops existing layout nodes for a floor and replaces them."""
+    service = WhLayoutNodeService(db)
+    try:
+        nodes = await service.sync_layout_nodes(
+            floor_guid=payload.floor_guid,
+            warehouse_guid=payload.warehouse_guid,
+            tenant_guid=tenant_guid,
+            payload=payload,
+        )
+        return nodes
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+

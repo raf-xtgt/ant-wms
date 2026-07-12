@@ -5,7 +5,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_wh_layout_node_model import WhLayoutNode
-from app.schemas.app_nwms_wh_layout_node_schema import WhLayoutNodeCreate, WhLayoutNodeUpdate
+from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+from app.schemas.app_nwms_wh_layout_node_schema import WhLayoutNodeCreate, WhLayoutNodeUpdate, WhLayoutNodeSync
+
 
 
 class WhLayoutNodeService:
@@ -82,3 +84,75 @@ class WhLayoutNodeService:
         await self.db.delete(node)
         await self.db.commit()
         return True
+
+    async def sync_layout_nodes(
+        self,
+        floor_guid: uuid.UUID,
+        warehouse_guid: uuid.UUID,
+        tenant_guid: uuid.UUID,
+        payload: WhLayoutNodeSync,
+    ) -> list[WhLayoutNode]:
+        """Bulk synchronizes layout nodes and generates locations for storage categories."""
+        # 1. Delete existing layout nodes for this floor (cascades delete to locations)
+        stmt = select(WhLayoutNode).where(
+            WhLayoutNode.floor_guid == floor_guid,
+            WhLayoutNode.tenant_guid == tenant_guid,
+        )
+        res = await self.db.execute(stmt)
+        existing_nodes = res.scalars().all()
+        for node in existing_nodes:
+            await self.db.delete(node)
+
+        # Process deletions first to prevent unique constraints or foreign key key violation conflicts
+        await self.db.flush()
+
+        created_nodes = []
+        # 2. Recreate nodes
+        for item in payload.nodes:
+            node = WhLayoutNode(
+                tenant_guid=tenant_guid,
+                warehouse_guid=warehouse_guid,
+                floor_guid=floor_guid,
+                category=item.category,
+                type=item.type,
+                name=item.name,
+                x=item.x,
+                y=item.y,
+                w=item.w,
+                h=item.h,
+                row_code=item.row_code,
+                aisle_code=item.aisle_code,
+                shelves_count=item.shelves_count,
+                bins_per_shelf=item.bins_per_shelf,
+            )
+            self.db.add(node)
+            await self.db.flush()  # Assign guid
+
+            # 3. Auto-generate slots/locations if it's a storage category
+            if item.category == "storage":
+                row = item.row_code.strip() if item.row_code else "A"
+                aisle = item.aisle_code.strip() if item.aisle_code else "01"
+                shelves = max(1, item.shelves_count or 1)
+                bins = max(1, item.bins_per_shelf or 1)
+                
+                for s in range(1, shelves + 1):
+                    for b in range(1, bins + 1):
+                        location_code = f"{row}-{aisle}-{s:02d}-{b:02d}"
+                        location = WhLayoutNodeLocation(
+                            tenant_guid=tenant_guid,
+                            layout_node_guid=node.guid,
+                            location_code=location_code,
+                            row_code=row,
+                            aisle_code=aisle,
+                            shelf_number=s,
+                            bin_number=b,
+                            qr_code_token=f"qr_{uuid.uuid4().hex[:16]}",
+                            status="active",
+                        )
+                        self.db.add(location)
+
+            created_nodes.append(node)
+
+        await self.db.commit()
+        return created_nodes
+

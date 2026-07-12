@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useRef, useState, useEffect } from "react"
 import {
   Save,
   Trash2,
@@ -20,6 +20,7 @@ import {
   SquareDashed,
   Layers,
   MousePointer2,
+  X,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -42,6 +43,9 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
+import { whLayoutNodeService } from "@/lib/api/service/app_nwms_wh_layout_node_service"
+import type { WhLayoutNodeSync } from "@/lib/api/model"
+
 
 /* -------------------------------------------------------------------------- */
 /*  Types                                                                     */
@@ -377,13 +381,61 @@ function EntityBlock({
 /*  Main component                                                            */
 /* -------------------------------------------------------------------------- */
 
-export default function WarehouseLayoutEditor() {
-  const [entities, setEntities] = useState<FloorEntity[]>(() =>
-    buildPreset("u-shaped"),
-  )
+interface WarehouseLayoutEditorProps {
+  floorGuid: string;
+  warehouseGuid: string;
+  onClose?: () => void;
+}
+
+export default function WarehouseLayoutEditor({
+  floorGuid,
+  warehouseGuid,
+  onClose,
+}: WarehouseLayoutEditorProps) {
+  const [entities, setEntities] = useState<FloorEntity[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isSaved, setIsSaved] = useState(false)
-  const [preset, setPreset] = useState<FlowPreset>("u-shaped")
+  const [preset, setPreset] = useState<FlowPreset>("empty")
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    async function loadLayout() {
+      if (!floorGuid) return;
+      try {
+        setLoading(true);
+        const nodes = await whLayoutNodeService.list({ floor_guid: floorGuid });
+        if (nodes.length > 0) {
+          setEntities(
+            nodes.map((n) => ({
+              id: n.guid,
+              category: n.category as "storage" | "zone",
+              type: n.type as EntityType,
+              name: n.name,
+              x: n.x,
+              y: n.y,
+              w: n.w,
+              h: n.h,
+              row: n.row_code || undefined,
+              aisle: n.aisle_code || undefined,
+              shelvesCount: n.shelves_count || undefined,
+              binsPerShelf: n.bins_per_shelf || undefined,
+            }))
+          );
+          setIsSaved(true);
+          setPreset("empty");
+        } else {
+          setEntities([]);
+          setIsSaved(false);
+          setPreset("empty");
+        }
+      } catch (err) {
+        console.error("Failed to load floor layout nodes", err);
+      } finally {
+        setLoading(false);
+      }
+    }
+    loadLayout();
+  }, [floorGuid]);
 
   const canvasRef = useRef<HTMLDivElement>(null)
   const dragState = useRef<{
@@ -530,26 +582,52 @@ export default function WarehouseLayoutEditor() {
     setIsSaved(false)
   }, [])
 
-  /* ----- save: generate location codes ----- */
-  const handleSave = useCallback(() => {
-    setEntities((prev) =>
-      prev.map((ent) => {
-        if (ent.category !== "storage") return ent
-        const row = ent.row?.trim() || "A"
-        const aisle = ent.aisle?.trim() || "01"
-        const shelves = Math.max(1, ent.shelvesCount ?? 1)
-        const bins = Math.max(1, ent.binsPerShelf ?? 1)
-        const codes: string[] = []
-        for (let s = 1; s <= shelves; s++) {
-          for (let b = 1; b <= bins; b++) {
-            codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}`)
-          }
+  /* ----- save: generate location codes and sync with backend ----- */
+  const handleSave = useCallback(async () => {
+    if (!floorGuid || !warehouseGuid) return
+    const mappedEntities = entities.map((ent) => {
+      if (ent.category !== "storage") return ent
+      const row = ent.row?.trim() || "A"
+      const aisle = ent.aisle?.trim() || "01"
+      const shelves = Math.max(1, ent.shelvesCount ?? 1)
+      const bins = Math.max(1, ent.binsPerShelf ?? 1)
+      const codes: string[] = []
+      for (let s = 1; s <= shelves; s++) {
+        for (let b = 1; b <= bins; b++) {
+          codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}`)
         }
-        return { ...ent, generatedCodes: codes }
-      }),
-    )
-    setIsSaved(true)
-  }, [])
+      }
+      return { ...ent, generatedCodes: codes }
+    })
+
+    try {
+      const syncPayload: WhLayoutNodeSync = {
+        floor_guid: floorGuid,
+        warehouse_guid: warehouseGuid,
+        nodes: mappedEntities.map((e) => ({
+          category: e.category,
+          type: e.type,
+          name: e.name,
+          x: e.x,
+          y: e.y,
+          w: e.w,
+          h: e.h,
+          row_code: e.row || null,
+          aisle_code: e.aisle || null,
+          shelves_count: e.shelvesCount || null,
+          bins_per_shelf: e.binsPerShelf || null,
+        })),
+      }
+
+      await whLayoutNodeService.sync(syncPayload)
+      setEntities(mappedEntities)
+      setIsSaved(true)
+    } catch (err) {
+      console.error("Failed to sync layout nodes", err)
+      alert("Failed to save layout layout nodes to the backend.")
+    }
+  }, [floorGuid, warehouseGuid, entities])
+
 
   const storageCount = entities.filter((e) => e.category === "storage").length
   const zoneCount = entities.length - storageCount
@@ -561,12 +639,25 @@ export default function WarehouseLayoutEditor() {
     0,
   )
 
+  if (loading) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-neutral-950 text-sm text-neutral-400">
+        Loading layout nodes...
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-background">
       {/* ---------------------------------------------------------------- */}
       {/* Header bar                                                        */}
       {/* ---------------------------------------------------------------- */}
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
+        {onClose && (
+          <Button variant="ghost" size="icon" className="size-8 mr-1 text-muted-foreground hover:text-foreground" onClick={onClose}>
+            <X className="size-4" />
+          </Button>
+        )}
         <div className="flex min-w-0 items-center gap-2.5">
           <h1 className="truncate text-sm font-semibold text-foreground">
             Warehouse Floor Designer

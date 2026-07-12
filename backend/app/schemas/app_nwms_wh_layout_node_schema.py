@@ -49,3 +49,17 @@ class WhLayoutNodeResponse(WhLayoutNodeBase):
     updated_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class WhLayoutNodeSyncItem(WhLayoutNodeBase):
+    row_code: str | None = Field(default=None, max_length=50)
+    aisle_code: str | None = Field(default=None, max_length=50)
+    shelves_count: int | None = Field(default=None, ge=0)
+    bins_per_shelf: int | None = Field(default=None, ge=0)
+
+
+class WhLayoutNodeSync(BaseModel):
+    floor_guid: uuid.UUID
+    warehouse_guid: uuid.UUID
+    nodes: list[WhLayoutNodeSyncItem]
+
