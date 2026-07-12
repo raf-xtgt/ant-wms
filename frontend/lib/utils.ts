@@ -42,8 +42,13 @@ export async function apiFetch<T = unknown>(
     ...extraHeaders,
   };
 
-  if (token) {
-    (mergedHeaders as Record<string, string>)["Authorization"] = `Bearer ${token}`;
+  let activeToken = token;
+  if (!activeToken && typeof window !== "undefined") {
+    activeToken = localStorage.getItem("ant_wms_token") || undefined;
+  }
+
+  if (activeToken) {
+    (mergedHeaders as Record<string, string>)["Authorization"] = `Bearer ${activeToken}`;
   }
 
   const res = await fetch(url, {

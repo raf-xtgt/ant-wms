@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
+from app.models.tenant import Tenant
 from app.models.user import User
 from app.models.user_tenant_link import UserTenantLink
 from app.schemas.user import UserCreate
@@ -153,3 +154,69 @@ class UserService:
         await self.db.commit()
         await self.db.refresh(link)
         return link
+
+    async def setup_test_tenant(self) -> dict:
+        """Sets up a test tenant and user, links them, and returns an access token."""
+        import random
+        import string
+
+        # 1. Generate unique details
+        suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
+        email = f"judge_{suffix}@antwms.com"
+        password = "".join(random.choices(string.ascii_letters + string.digits, k=12))
+        tenant_code = f"tenant_{suffix}"
+        tenant_name = f"Tenant {suffix}"
+
+        # 2. Create the tenant
+        tenant = Tenant(
+            code=tenant_code,
+            name=tenant_name,
+            domain_name="antwms.com",
+            status="active"
+        )
+        self.db.add(tenant)
+        await self.db.flush()
+
+        # 3. Create the user
+        user = User(
+            email=email,
+            phone=None,
+            hashed_password=pwd_context.hash(password),
+            status="active"
+        )
+        self.db.add(user)
+        await self.db.flush()
+
+        # 4. Link user to tenant as owner
+        link = UserTenantLink(
+            user_guid=user.guid,
+            tenant_guid=tenant.guid,
+            role="owner",
+            status="active"
+        )
+        self.db.add(link)
+        await self.db.commit()
+
+        # Refresh instances
+        await self.db.refresh(user)
+        await self.db.refresh(tenant)
+
+        # 5. Generate token
+        expire = datetime.now(timezone.utc) + timedelta(
+            minutes=settings.access_token_expire_minutes
+        )
+        payload = {
+            "sub": str(user.guid),
+            "tenant_guid": str(tenant.guid),
+            "role": "owner",
+            "exp": expire,
+        }
+        access_token = jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
+
+        return {
+            "access_token": access_token,
+            "token_type": "bearer",
+            "user": user,
+            "tenant": tenant
+        }
+

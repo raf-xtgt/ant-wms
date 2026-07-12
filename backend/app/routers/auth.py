@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Header
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.dependencies import DbDep, ActiveUserDep
-from app.schemas.user import UserCreate, UserResponse, UserWithTenantResponse, TokenResponse
+from app.schemas.user import UserCreate, UserResponse, UserWithTenantResponse, TokenResponse, SetupTestTenantResponse
 from app.schemas.user_tenant_link import MembershipResponse
 from app.services.user_service import UserService, DuplicateUserError
 
@@ -24,6 +24,13 @@ async def register_user(payload: UserCreate, db: DbDep):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
+
+
+@router.post("/setup-test-tenant", response_model=SetupTestTenantResponse, status_code=status.HTTP_201_CREATED)
+async def setup_test_tenant(db: DbDep):
+    """Frictionless onboarding: automatically sets up a test tenant and user, linking them as owner."""
+    service = UserService(db)
+    return await service.setup_test_tenant()
 
 
 @router.post("/token", response_model=TokenResponse)

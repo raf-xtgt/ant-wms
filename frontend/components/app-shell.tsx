@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeft,
   Warehouse,
+  LogOut,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -20,6 +21,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useAuth } from "@/components/providers/auth-provider"
 
 type NavItem = {
   title: string
@@ -38,6 +40,12 @@ const NAV_ITEMS: NavItem[] = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false)
   const pathname = usePathname()
+  const { logout } = useAuth()
+
+  if (pathname === "/") {
+    return <main className="h-full w-full overflow-y-auto bg-background">{children}</main>
+  }
+
 
   return (
     <div className="flex h-svh w-full overflow-hidden bg-muted/30">
@@ -105,8 +113,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
 
-        {/* Collapse toggle */}
-        <div className="border-t border-border p-2">
+        {/* Collapse toggle and Logout */}
+        <div className="border-t border-border p-2 flex flex-col gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={logout}
+            className={cn(
+              "h-9 w-full text-muted-foreground hover:text-destructive hover:bg-destructive/10",
+              collapsed ? "justify-center px-0" : "justify-start gap-3 px-3",
+            )}
+            aria-label="Logout"
+          >
+            <LogOut className="size-4 shrink-0" />
+            {!collapsed && <span>Logout</span>}
+          </Button>
+
           <Button
             variant="ghost"
             size="sm"

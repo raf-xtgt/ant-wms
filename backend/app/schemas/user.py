@@ -38,6 +38,9 @@ class UserWithTenantResponse(UserResponse):
     active_role: str | None = None
 
 
+from app.schemas.tenant import TenantResponse
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -49,3 +52,11 @@ class TokenPayload(BaseModel):
     sub: str  # user guid
     tenant_guid: str  # active tenant guid
     role: str  # role within active tenant
+
+
+class SetupTestTenantResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+    tenant: TenantResponse
+
