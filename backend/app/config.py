@@ -33,8 +33,8 @@ class Settings(BaseSettings):
     # CORS Settings
     allowed_origins: list[str] = ["*"]
     allowed_methods: list[str] = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-    allowed_headers: list[str] = ["Authorization", "Content-Type", "X-Tenant-ID"]
-    allow_credentials: bool = True
+    allowed_headers: list[str] = ["*"]
+    allow_credentials: bool = False
 
     @property
     def async_database_url(self) -> str:
