@@ -1,0 +1,36 @@
+import { API_MDA_PREFIX } from "@/lib/api/constants";
+import { apiFetch } from "@/lib/utils";
+import type {
+  ProductCreate,
+  ProductUpdate,
+  ProductResponse,
+} from "@/lib/api/model";
+
+const BASE = `${API_MDA_PREFIX}/products`;
+
+export const productService = {
+  list(params?: { category?: string; skip?: number; limit?: number }) {
+    const q = new URLSearchParams();
+    if (params?.category) q.set("category", params.category);
+    if (params?.skip !== undefined) q.set("skip", String(params.skip));
+    if (params?.limit !== undefined) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return apiFetch<ProductResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
+  },
+
+  get(guid: string) {
+    return apiFetch<ProductResponse>(`${BASE}/${guid}`);
+  },
+
+  create(payload: ProductCreate) {
+    return apiFetch<ProductResponse>(BASE, { method: "POST", body: payload });
+  },
+
+  update(guid: string, payload: ProductUpdate) {
+    return apiFetch<ProductResponse>(`${BASE}/${guid}`, { method: "PATCH", body: payload });
+  },
+
+  delete(guid: string) {
+    return apiFetch<null>(`${BASE}/${guid}`, { method: "DELETE" });
+  },
+};
