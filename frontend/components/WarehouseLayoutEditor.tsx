@@ -719,7 +719,7 @@ export default function WarehouseLayoutEditor({
             assetLibraryOpen ? "w-52" : "w-0 border-r-0"
           )}
         >
-          <div className="flex w-52 min-w-[13rem] h-full flex-col">
+          <div className="flex w-52 min-w-[13rem] h-full flex-col min-h-0">
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <span>Asset Library</span>
               <Button
@@ -732,7 +732,7 @@ export default function WarehouseLayoutEditor({
                 <PanelLeftClose className="size-3.5" />
               </Button>
             </div>
-            <ScrollArea className="flex-1">
+            <div className="flex-1 min-h-0 overflow-y-auto">
               <Accordion
                 type="multiple"
                 defaultValue={["storage", "zones"]}
@@ -764,7 +764,7 @@ export default function WarehouseLayoutEditor({
                   </AccordionContent>
                 </AccordionItem>
               </Accordion>
-            </ScrollArea>
+            </div>
             <div className="shrink-0 border-t border-border p-3 text-xs text-muted-foreground">
               <div className="flex items-center gap-1.5">
                 <MousePointer2 className="size-3.5" />
