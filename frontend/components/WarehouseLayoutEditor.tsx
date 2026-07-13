@@ -283,13 +283,13 @@ function PaletteRow({
         )
         e.dataTransfer.effectAllowed = "copy"
       }}
-      className="flex cursor-grab items-center gap-2.5 rounded-md border border-border bg-card px-2.5 py-2 text-sm text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent active:cursor-grabbing"
+      className="flex cursor-grab flex-col items-center justify-center gap-1 rounded-md border border-border bg-card p-2 text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent active:cursor-grabbing"
     >
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
         <Icon className="size-4" />
       </span>
-      <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
-      <span className="shrink-0 text-xs text-muted-foreground">
+      <span className="text-[10px] font-medium leading-tight text-center truncate w-full">{item.label}</span>
+      <span className="text-[9px] text-muted-foreground">
         {item.w}×{item.h}
       </span>
     </div>
@@ -743,7 +743,7 @@ export default function WarehouseLayoutEditor({
                     Storage Mediums
                   </AccordionTrigger>
                   <AccordionContent className="pb-2">
-                    <div className="flex flex-col gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
                       {STORAGE_ITEMS.map((item) => (
                         <PaletteRow key={item.type} item={item} category="storage" />
                       ))}
@@ -756,7 +756,7 @@ export default function WarehouseLayoutEditor({
                     Warehouse Zones
                   </AccordionTrigger>
                   <AccordionContent className="pb-2">
-                    <div className="flex flex-col gap-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
                       {ZONE_ITEMS.map((item) => (
                         <PaletteRow key={item.type} item={item} category="zone" />
                       ))}
