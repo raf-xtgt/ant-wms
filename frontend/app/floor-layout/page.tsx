@@ -6,7 +6,9 @@ import WarehouseForm from "@/components/WarehouseForm";
 import WarehouseLayoutEditor from "@/components/WarehouseLayoutEditor";
 import { warehouseService } from "@/lib/api/service/app_nwms_warehouse_service";
 import type { WarehouseResponse, WhFloorResponse } from "@/lib/api/model";
-import { Warehouse, Layers } from "lucide-react";
+import { Warehouse, PanelLeftOpen, PanelLeftClose } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 export default function FloorLayoutPage() {
   const [selectedWarehouse, setSelectedWarehouse] = useState<WarehouseResponse | null>(null);
@@ -14,10 +16,13 @@ export default function FloorLayoutPage() {
   const [activeFormWarehouse, setActiveFormWarehouse] = useState<WarehouseResponse | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [refreshListTrigger, setRefreshListTrigger] = useState(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const handleSelectFloor = (floor: WhFloorResponse) => {
     setSelectedFloor(floor);
     setShowForm(false);
+    // Auto-collapse the sidebar when a floor is selected
+    setSidebarCollapsed(true);
   };
 
   const handleSelectWarehouse = (wh: WarehouseResponse) => {
@@ -59,21 +64,39 @@ export default function FloorLayoutPage() {
 
   return (
     <div className="flex h-full w-full bg-background overflow-hidden">
-      {/* Sidebar Explorer */}
-      <div className="w-80 shrink-0 h-full border-r border-border bg-card">
-        <WarehouseList
-          selectedWarehouseGuid={selectedWarehouse?.guid || null}
-          selectedFloorGuid={selectedFloor?.guid || null}
-          onSelectFloor={handleSelectFloor}
-          onSelectWarehouse={handleSelectWarehouse}
-          onAddWarehouse={handleAddWarehouseClick}
-          onEditWarehouse={handleEditWarehouseClick}
-          refreshTrigger={refreshListTrigger}
-        />
+      {/* Sidebar Explorer — collapsible */}
+      <div
+        className={cn(
+          "shrink-0 h-full border-r border-border bg-card transition-[width] duration-200 ease-in-out overflow-hidden",
+          sidebarCollapsed ? "w-0 border-r-0" : "w-80"
+        )}
+      >
+        <div className="w-80 h-full">
+          <WarehouseList
+            selectedWarehouseGuid={selectedWarehouse?.guid || null}
+            selectedFloorGuid={selectedFloor?.guid || null}
+            onSelectFloor={handleSelectFloor}
+            onSelectWarehouse={handleSelectWarehouse}
+            onAddWarehouse={handleAddWarehouseClick}
+            onEditWarehouse={handleEditWarehouseClick}
+            refreshTrigger={refreshListTrigger}
+          />
+        </div>
       </div>
 
       {/* Main Workspace */}
       <div className="flex-1 h-full min-w-0 bg-neutral-950/20 relative">
+        {/* Toggle sidebar button */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="absolute top-3 left-3 z-20 size-8 text-muted-foreground hover:text-foreground"
+          onClick={() => setSidebarCollapsed((v) => !v)}
+          title={sidebarCollapsed ? "Show Warehouse Explorer" : "Hide Warehouse Explorer"}
+        >
+          {sidebarCollapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+        </Button>
+
         {selectedFloor ? (
           <WarehouseLayoutEditor
             floorGuid={selectedFloor.guid}

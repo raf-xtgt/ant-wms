@@ -21,6 +21,10 @@ import {
   Layers,
   MousePointer2,
   X,
+  PanelLeftOpen,
+  PanelLeftClose,
+  PanelRightOpen,
+  PanelRightClose,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -397,6 +401,8 @@ export default function WarehouseLayoutEditor({
   const [isSaved, setIsSaved] = useState(false)
   const [preset, setPreset] = useState<FlowPreset>("empty")
   const [loading, setLoading] = useState(false)
+  const [assetLibraryOpen, setAssetLibraryOpen] = useState(true)
+  const [inspectorOpen, setInspectorOpen] = useState(true)
 
   useEffect(() => {
     async function loadLayout() {
@@ -706,54 +712,94 @@ export default function WarehouseLayoutEditor({
       {/* Body: left sidebar / canvas / inspector                           */}
       {/* ---------------------------------------------------------------- */}
       <div className="flex min-h-0 flex-1">
-        {/* Left utility sidebar */}
-        <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-card">
-          <div className="flex h-10 shrink-0 items-center border-b border-border px-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Asset Library
-          </div>
-          <ScrollArea className="flex-1">
-            <Accordion
-              type="multiple"
-              defaultValue={["storage", "zones"]}
-              className="px-2 py-1"
-            >
-              <AccordionItem value="storage" className="border-b-0">
-                <AccordionTrigger className="px-2 text-sm hover:no-underline">
-                  Storage Mediums
-                </AccordionTrigger>
-                <AccordionContent className="pb-2">
-                  <div className="flex flex-col gap-1.5">
-                    {STORAGE_ITEMS.map((item) => (
-                      <PaletteRow key={item.type} item={item} category="storage" />
-                    ))}
-                  </div>
-                </AccordionContent>
-              </AccordionItem>
+        {/* Left utility sidebar — collapsible */}
+        <aside
+          className={cn(
+            "flex shrink-0 flex-col border-r border-border bg-card transition-[width] duration-200 ease-in-out overflow-hidden",
+            assetLibraryOpen ? "w-52" : "w-0 border-r-0"
+          )}
+        >
+          <div className="flex w-52 min-w-[13rem] h-full flex-col">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span>Asset Library</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6 text-muted-foreground hover:text-foreground"
+                onClick={() => setAssetLibraryOpen(false)}
+                title="Collapse Asset Library"
+              >
+                <PanelLeftClose className="size-3.5" />
+              </Button>
+            </div>
+            <ScrollArea className="flex-1">
+              <Accordion
+                type="multiple"
+                defaultValue={["storage", "zones"]}
+                className="px-2 py-1"
+              >
+                <AccordionItem value="storage" className="border-b-0">
+                  <AccordionTrigger className="px-2 text-sm hover:no-underline">
+                    Storage Mediums
+                  </AccordionTrigger>
+                  <AccordionContent className="pb-2">
+                    <div className="flex flex-col gap-1.5">
+                      {STORAGE_ITEMS.map((item) => (
+                        <PaletteRow key={item.type} item={item} category="storage" />
+                      ))}
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
 
-              <AccordionItem value="zones" className="border-b-0">
-                <AccordionTrigger className="px-2 text-sm hover:no-underline">
-                  Warehouse Zones
-                </AccordionTrigger>
-                <AccordionContent className="pb-2">
-                  <div className="flex flex-col gap-1.5">
-                    {ZONE_ITEMS.map((item) => (
-                      <PaletteRow key={item.type} item={item} category="zone" />
-                    ))}
-                  </div>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
-          </ScrollArea>
-          <div className="shrink-0 border-t border-border p-3 text-xs text-muted-foreground">
-            <div className="flex items-center gap-1.5">
-              <MousePointer2 className="size-3.5" />
-              Drag items onto the floor
+                <AccordionItem value="zones" className="border-b-0">
+                  <AccordionTrigger className="px-2 text-sm hover:no-underline">
+                    Warehouse Zones
+                  </AccordionTrigger>
+                  <AccordionContent className="pb-2">
+                    <div className="flex flex-col gap-1.5">
+                      {ZONE_ITEMS.map((item) => (
+                        <PaletteRow key={item.type} item={item} category="zone" />
+                      ))}
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
+            </ScrollArea>
+            <div className="shrink-0 border-t border-border p-3 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5">
+                <MousePointer2 className="size-3.5" />
+                Drag items onto the floor
+              </div>
             </div>
           </div>
         </aside>
 
         {/* Central grid canvas */}
         <div className="relative flex min-w-0 flex-1 flex-col bg-muted/40">
+          {/* Toggle buttons for collapsed panels */}
+          {!assetLibraryOpen && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute top-2 left-2 z-20 size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => setAssetLibraryOpen(true)}
+              title="Show Asset Library"
+            >
+              <PanelLeftOpen className="size-4" />
+            </Button>
+          )}
+          {!inspectorOpen && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute top-2 right-2 z-20 size-7 text-muted-foreground hover:text-foreground"
+              onClick={() => setInspectorOpen(true)}
+              title="Show Inspector"
+            >
+              <PanelRightOpen className="size-4" />
+            </Button>
+          )}
+
           <div
             ref={canvasRef}
             onDragOver={(e) => {
@@ -801,30 +847,46 @@ export default function WarehouseLayoutEditor({
           </div>
         </div>
 
-        {/* Right inspector tray */}
-        <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-card">
-          <div className="flex h-10 shrink-0 items-center border-b border-border px-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Inspector
-          </div>
-          {selected ? (
-            <Inspector
-              key={selected.id}
-              ent={selected}
-              isSaved={isSaved}
-              onChange={updateSelected}
-              onDelete={deleteSelected}
-            />
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-              <span className="flex size-10 items-center justify-center rounded-md bg-muted text-muted-foreground">
-                <MousePointer2 className="size-5" />
-              </span>
-              <p className="text-sm font-medium text-foreground">No selection</p>
-              <p className="text-xs text-muted-foreground">
-                Select an asset or zone on the floor to edit its properties.
-              </p>
-            </div>
+        {/* Right inspector tray — collapsible */}
+        <aside
+          className={cn(
+            "flex shrink-0 flex-col border-l border-border bg-card transition-[width] duration-200 ease-in-out overflow-hidden",
+            inspectorOpen ? "w-72" : "w-0 border-l-0"
           )}
+        >
+          <div className="flex w-72 min-w-[18rem] h-full flex-col">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-4 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <span>Inspector</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6 text-muted-foreground hover:text-foreground"
+                onClick={() => setInspectorOpen(false)}
+                title="Collapse Inspector"
+              >
+                <PanelRightClose className="size-3.5" />
+              </Button>
+            </div>
+            {selected ? (
+              <Inspector
+                key={selected.id}
+                ent={selected}
+                isSaved={isSaved}
+                onChange={updateSelected}
+                onDelete={deleteSelected}
+              />
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+                <span className="flex size-10 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                  <MousePointer2 className="size-5" />
+                </span>
+                <p className="text-sm font-medium text-foreground">No selection</p>
+                <p className="text-xs text-muted-foreground">
+                  Select an asset or zone on the floor to edit its properties.
+                </p>
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </div>
