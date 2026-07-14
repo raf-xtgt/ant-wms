@@ -21,6 +21,7 @@ class WhLayoutNode(Base):
     floor_guid: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("app_nwms_wh_floor.guid", ondelete="CASCADE"), nullable=False, index=True
     )
+    running_number: Mapped[str | None] = mapped_column(String(100))
     category: Mapped[str] = mapped_column(String(50), nullable=False)
     type: Mapped[str] = mapped_column(String(50), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)

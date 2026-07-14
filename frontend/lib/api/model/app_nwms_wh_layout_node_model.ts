@@ -33,6 +33,7 @@ export interface WhLayoutNodeResponse {
   tenant_guid: string;
   warehouse_guid: string;
   floor_guid: string;
+  running_number: string | null;
   category: string;
   type: string;
   name: string;

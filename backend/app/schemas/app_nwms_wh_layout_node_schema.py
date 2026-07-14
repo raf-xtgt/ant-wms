@@ -41,6 +41,7 @@ class WhLayoutNodeResponse(WhLayoutNodeBase):
     tenant_guid: uuid.UUID
     warehouse_guid: uuid.UUID
     floor_guid: uuid.UUID
+    running_number: str | None = None
     row_code: str | None
     aisle_code: str | None
     shelves_count: int | None

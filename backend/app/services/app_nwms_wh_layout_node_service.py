@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, BigInteger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,9 +10,25 @@ from app.schemas.app_nwms_wh_layout_node_schema import WhLayoutNodeCreate, WhLay
 
 
 
+RUNNING_NUMBER_START = 10000
+
+
 class WhLayoutNodeService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def _next_running_number(self, tenant_guid: uuid.UUID) -> int:
+        """Return the next running_number for this tenant (starts at 10000)."""
+        result = await self.db.execute(
+            select(func.max(func.cast(WhLayoutNode.running_number, BigInteger))).where(
+                WhLayoutNode.tenant_guid == tenant_guid,
+                WhLayoutNode.running_number.isnot(None),
+            )
+        )
+        current_max = result.scalar_one_or_none()
+        if current_max is None:
+            return RUNNING_NUMBER_START
+        return current_max + 1
 
     async def get_by_guid(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> WhLayoutNode | None:
         result = await self.db.execute(
@@ -39,10 +55,12 @@ class WhLayoutNodeService:
         return list(result.scalars()), total
 
     async def create(self, payload: WhLayoutNodeCreate, tenant_guid: uuid.UUID) -> WhLayoutNode:
+        running_number = await self._next_running_number(tenant_guid)
         node = WhLayoutNode(
             tenant_guid=tenant_guid,
             warehouse_guid=payload.warehouse_guid,
             floor_guid=payload.floor_guid,
+            running_number=str(running_number),
             category=payload.category,
             type=payload.type,
             name=payload.name,
@@ -107,12 +125,17 @@ class WhLayoutNodeService:
         await self.db.flush()
 
         created_nodes = []
-        # 2. Recreate nodes
+        # 2. Recreate nodes with auto-assigned running_numbers
+        next_rn = await self._next_running_number(tenant_guid)
         for item in payload.nodes:
+            running_number = str(next_rn)
+            next_rn += 1
+
             node = WhLayoutNode(
                 tenant_guid=tenant_guid,
                 warehouse_guid=warehouse_guid,
                 floor_guid=floor_guid,
+                running_number=running_number,
                 category=item.category,
                 type=item.type,
                 name=item.name,
@@ -137,7 +160,7 @@ class WhLayoutNodeService:
                 
                 for s in range(1, shelves + 1):
                     for b in range(1, bins + 1):
-                        location_code = f"{row}-{aisle}-{s:02d}-{b:02d}"
+                        location_code = f"{row}-{aisle}-{s:02d}-{b:02d}-{running_number}"
                         location = WhLayoutNodeLocation(
                             tenant_guid=tenant_guid,
                             layout_node_guid=node.guid,

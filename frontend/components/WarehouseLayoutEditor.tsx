@@ -81,6 +81,7 @@ interface FloorEntity {
   aisle?: string
   shelvesCount?: number
   binsPerShelf?: number
+  runningNumber?: string
   generatedCodes?: string[]
 }
 
@@ -425,6 +426,7 @@ export default function WarehouseLayoutEditor({
               aisle: n.aisle_code || undefined,
               shelvesCount: n.shelves_count || undefined,
               binsPerShelf: n.bins_per_shelf || undefined,
+              runningNumber: n.running_number || undefined,
             }))
           );
           setIsSaved(true);
@@ -591,26 +593,12 @@ export default function WarehouseLayoutEditor({
   /* ----- save: generate location codes and sync with backend ----- */
   const handleSave = useCallback(async () => {
     if (!floorGuid || !warehouseGuid) return
-    const mappedEntities = entities.map((ent) => {
-      if (ent.category !== "storage") return ent
-      const row = ent.row?.trim() || "A"
-      const aisle = ent.aisle?.trim() || "01"
-      const shelves = Math.max(1, ent.shelvesCount ?? 1)
-      const bins = Math.max(1, ent.binsPerShelf ?? 1)
-      const codes: string[] = []
-      for (let s = 1; s <= shelves; s++) {
-        for (let b = 1; b <= bins; b++) {
-          codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}`)
-        }
-      }
-      return { ...ent, generatedCodes: codes }
-    })
 
     try {
       const syncPayload: WhLayoutNodeSync = {
         floor_guid: floorGuid,
         warehouse_guid: warehouseGuid,
-        nodes: mappedEntities.map((e) => ({
+        nodes: entities.map((e) => ({
           category: e.category,
           type: e.type,
           name: e.name,
@@ -625,8 +613,47 @@ export default function WarehouseLayoutEditor({
         })),
       }
 
-      await whLayoutNodeService.sync(syncPayload)
-      setEntities(mappedEntities)
+      const savedNodes = await whLayoutNodeService.sync(syncPayload)
+
+      // Rebuild entities from server response (includes running_number)
+      const updatedEntities: FloorEntity[] = savedNodes.map((n) => {
+        const runningNumber = n.running_number || ""
+        const category = n.category as "storage" | "zone"
+        let generatedCodes: string[] | undefined
+
+        if (category === "storage") {
+          const row = n.row_code?.trim() || "A"
+          const aisle = n.aisle_code?.trim() || "01"
+          const shelves = Math.max(1, n.shelves_count ?? 1)
+          const bins = Math.max(1, n.bins_per_shelf ?? 1)
+          const codes: string[] = []
+          for (let s = 1; s <= shelves; s++) {
+            for (let b = 1; b <= bins; b++) {
+              codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}-${runningNumber}`)
+            }
+          }
+          generatedCodes = codes
+        }
+
+        return {
+          id: n.guid,
+          category,
+          type: n.type as EntityType,
+          name: n.name,
+          x: n.x,
+          y: n.y,
+          w: n.w,
+          h: n.h,
+          row: n.row_code || undefined,
+          aisle: n.aisle_code || undefined,
+          shelvesCount: n.shelves_count || undefined,
+          binsPerShelf: n.bins_per_shelf || undefined,
+          runningNumber: runningNumber || undefined,
+          generatedCodes,
+        }
+      })
+
+      setEntities(updatedEntities)
       setIsSaved(true)
     } catch (err) {
       console.error("Failed to sync layout nodes", err)
