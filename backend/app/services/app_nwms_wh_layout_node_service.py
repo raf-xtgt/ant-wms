@@ -170,6 +170,7 @@ class WhLayoutNodeService:
                             shelf_number=s,
                             bin_number=b,
                             qr_code_token=f"qr_{uuid.uuid4().hex[:16]}",
+                            running_no=running_number,
                             status="active",
                         )
                         self.db.add(location)

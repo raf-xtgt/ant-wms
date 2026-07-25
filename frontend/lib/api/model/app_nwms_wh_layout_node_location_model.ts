@@ -6,6 +6,7 @@ export interface WhLayoutNodeLocationCreate {
   shelf_number: number;
   bin_number: number;
   qr_code_token: string;
+  running_no: string | null;
 }
 
 export interface WhLayoutNodeLocationUpdate {
@@ -23,6 +24,7 @@ export interface WhLayoutNodeLocationResponse {
   shelf_number: number;
   bin_number: number;
   qr_code_token: string;
+  running_no: string | null;
   status: string;
   created_date: string;
 }
