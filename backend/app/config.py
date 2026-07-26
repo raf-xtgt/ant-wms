@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_anon_key: str = Field(default="", alias="SUPABASE_ANON_KEY")
     supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_storage_bucket: str = Field(default="inventory-uploads", alias="SUPABASE_STORAGE_BUCKET")
 
     # Direct DB Connections
     database_url: str = Field(..., alias="DATABASE_URL")

@@ -1,14 +1,25 @@
 import uuid
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
-from app.dependencies import DbDep, TenantDep
+from app.dependencies import ActiveUserDep, DbDep, TenantDep
 from app.schemas.app_nwms_data_import_job_schema import (
+    ColumnPreviewResponse,
+    CommitResponse,
     DataImportJobCreate,
     DataImportJobUpdate,
     DataImportJobResponse,
+    MappingRequest,
+    ValidationFindingsResponse,
 )
-from app.services.app_nwms_data_import_job_service import DataImportJobService
+from app.services.app_nwms_data_import_job_service import (
+    DataImportJobService,
+    EmptyFileError,
+    ImportJobStateError,
+    InvalidMappingError,
+    UnsupportedFileTypeError,
+)
+from app.services.storage_service import StorageError
 
 router = APIRouter(prefix="/data-import-jobs", tags=["data-import-jobs"])
 
@@ -62,3 +73,91 @@ async def delete_data_import_job(job_guid: uuid.UUID, db: DbDep, tenant_guid: Te
     deleted = await service.delete(job_guid, tenant_guid)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data import job not found")
+
+
+# ---------------------------------------------------------------------------
+# Inventory upload wizard
+#
+# The uploaded file in Supabase Storage is the only staging artifact — validate
+# and commit each re-download it and stream through the rows.
+# ---------------------------------------------------------------------------
+
+
+@router.post("/upload", response_model=ColumnPreviewResponse, status_code=status.HTTP_201_CREATED)
+async def upload_inventory_file(
+    db: DbDep,
+    tenant_guid: TenantDep,
+    current_user: ActiveUserDep,
+    file: UploadFile = File(...),
+):
+    """Step 1 — stores the raw .csv/.xlsx upload and returns a column preview."""
+    service = DataImportJobService(db)
+    content = await file.read()
+    try:
+        job, headers, sample_rows = await service.upload_and_preview(
+            filename=file.filename or "",
+            content=content,
+            tenant_guid=tenant_guid,
+            uploaded_by=current_user.guid,
+        )
+    except UnsupportedFileTypeError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except EmptyFileError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except StorageError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    return ColumnPreviewResponse(
+        job_guid=job.guid,
+        filename=job.filename,
+        storage_path=job.storage_path or "",
+        headers=headers,
+        sample_rows=sample_rows,
+    )
+
+
+@router.post("/{job_guid}/validate", response_model=ValidationFindingsResponse)
+async def validate_inventory_mapping(
+    job_guid: uuid.UUID,
+    payload: MappingRequest,
+    db: DbDep,
+    tenant_guid: TenantDep,
+):
+    """Step 2 — applies the column mapping and validates every row in the file."""
+    service = DataImportJobService(db)
+    try:
+        findings = await service.validate_mapping(job_guid, tenant_guid, payload.mapping)
+    except InvalidMappingError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except (EmptyFileError, UnsupportedFileTypeError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except ImportJobStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except StorageError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    if findings is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data import job not found")
+
+    return ValidationFindingsResponse(job_guid=job_guid, **findings)
+
+
+@router.post("/{job_guid}/commit", response_model=CommitResponse)
+async def commit_inventory_import(job_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
+    """Step 3 — writes products and unlocated inventory for every valid row."""
+    service = DataImportJobService(db)
+    try:
+        counters = await service.commit_import(job_guid, tenant_guid)
+    except InvalidMappingError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except (EmptyFileError, UnsupportedFileTypeError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except ImportJobStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except StorageError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    if counters is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data import job not found")
+
+    return CommitResponse(job_guid=job_guid, **counters)
