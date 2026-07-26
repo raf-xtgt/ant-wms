@@ -22,6 +22,9 @@ class DataImportJob(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     raw_dataset_urn: Mapped[str | None] = mapped_column(String(255))
     storage_path: Mapped[str | None] = mapped_column(String(500))
+    warehouse_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE")
+    )
     status: Mapped[str] = mapped_column(String(50), default="uploaded", nullable=False)
     mapping_json: Mapped[dict | None] = mapped_column(JSONB)
     validation_findings: Mapped[dict | None] = mapped_column(JSONB)

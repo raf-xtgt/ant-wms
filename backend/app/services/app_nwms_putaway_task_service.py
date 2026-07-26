@@ -3,6 +3,9 @@ import uuid
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.app_nwms_data_import_job_model import DataImportJob
+from app.models.app_nwms_grn_item_model import GrnItem
+from app.models.app_nwms_grn_model import Grn
 from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.schemas.app_nwms_putaway_task_schema import PutawayTaskCreate, PutawayTaskUpdate
@@ -16,13 +19,65 @@ class PutawayTaskService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    async def _fetch_source_labels(
+        self, tasks: list[PutawayTask], tenant_guid: uuid.UUID
+    ) -> dict[uuid.UUID, str]:
+        """Resolves a human-readable label per task, keyed by task guid.
+
+        The label depends on `source` and `source_guid` together, so it's keyed
+        by task guid rather than by source_guid alone.
+        """
+        upload_guids = [
+            task.source_guid for task in tasks if task.source == "inventory_upload" and task.source_guid
+        ]
+        grn_item_guids = [
+            task.source_guid for task in tasks if task.source == "grn_item" and task.source_guid
+        ]
+
+        filenames_by_job: dict[uuid.UUID, str] = {}
+        if upload_guids:
+            result = await self.db.execute(
+                select(DataImportJob.guid, DataImportJob.filename).where(
+                    DataImportJob.guid.in_(upload_guids), DataImportJob.tenant_guid == tenant_guid
+                )
+            )
+            filenames_by_job = {row[0]: row[1] for row in result.all()}
+
+        grn_numbers_by_item: dict[uuid.UUID, str] = {}
+        if grn_item_guids:
+            result = await self.db.execute(
+                select(GrnItem.guid, Grn.grn_number)
+                .join(Grn, GrnItem.grn_guid == Grn.guid)
+                .where(GrnItem.guid.in_(grn_item_guids), GrnItem.tenant_guid == tenant_guid)
+            )
+            grn_numbers_by_item = {row[0]: row[1] for row in result.all()}
+
+        labels: dict[uuid.UUID, str] = {}
+        for task in tasks:
+            if task.source == "inventory_upload" and task.source_guid in filenames_by_job:
+                labels[task.guid] = f"Inventory Upload — {filenames_by_job[task.source_guid]}"
+            elif task.source == "grn_item" and task.source_guid in grn_numbers_by_item:
+                labels[task.guid] = f"GRN #{grn_numbers_by_item[task.source_guid]}"
+        return labels
+
+    def _apply_source_labels(
+        self, tasks: list[PutawayTask], labels: dict[uuid.UUID, str]
+    ) -> list[PutawayTask]:
+        for task in tasks:
+            task.source_label = labels.get(task.guid)
+        return tasks
+
     async def get_by_guid(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> PutawayTask | None:
         result = await self.db.execute(
             select(PutawayTask).where(
                 PutawayTask.guid == guid, PutawayTask.tenant_guid == tenant_guid
             )
         )
-        return result.scalar_one_or_none()
+        task = result.scalar_one_or_none()
+        if task is not None:
+            labels = await self._fetch_source_labels([task], tenant_guid)
+            self._apply_source_labels([task], labels)
+        return task
 
     async def list_tasks(
         self,
@@ -52,7 +107,12 @@ class PutawayTaskService:
         result = await self.db.execute(
             query.order_by(PutawayTask.created_date.desc()).offset(skip).limit(limit)
         )
-        return list(result.scalars()), total
+        tasks = list(result.scalars())
+
+        labels = await self._fetch_source_labels(tasks, tenant_guid)
+        self._apply_source_labels(tasks, labels)
+
+        return tasks, total
 
     async def create(self, payload: PutawayTaskCreate, tenant_guid: uuid.UUID) -> PutawayTask:
         task = PutawayTask(

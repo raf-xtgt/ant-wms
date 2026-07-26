@@ -32,13 +32,26 @@ async def list_locations(
     db: DbDep,
     tenant_guid: TenantDep,
     layout_node_guid: uuid.UUID | None = Query(default=None, description="Filter by layout node"),
+    warehouse_guid: uuid.UUID | None = Query(default=None, description="Filter by warehouse"),
+    floor_guid: uuid.UUID | None = Query(default=None, description="Filter by floor"),
+    search: str | None = Query(default=None, description="Case-insensitive match on location code"),
+    status_filter: str | None = Query(
+        default=None, alias="status", description="Filter by location status"
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
 ):
     """Lists storage locations for the current tenant."""
     service = WhLayoutNodeLocationService(db)
     locations, _ = await service.list_locations(
-        tenant_guid, layout_node_guid=layout_node_guid, skip=skip, limit=limit
+        tenant_guid,
+        layout_node_guid=layout_node_guid,
+        warehouse_guid=warehouse_guid,
+        floor_guid=floor_guid,
+        search=search,
+        status=status_filter,
+        skip=skip,
+        limit=limit,
     )
     return locations
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.app_nwms_data_import_job_model import DataImportJob
 from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_product_model import Product
+from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.schemas.app_nwms_data_import_job_schema import (
     CANONICAL_FIELDS,
     REQUIRED_CANONICAL_FIELDS,
@@ -276,6 +277,7 @@ class DataImportJobService:
         filename: str,
         content: bytes,
         tenant_guid: uuid.UUID,
+        warehouse_guid: uuid.UUID,
         uploaded_by: uuid.UUID | None = None,
     ) -> tuple[DataImportJob, list[str], list[list[str]]]:
         """Step 1 — persist the raw file to storage and return a column preview.
@@ -292,6 +294,7 @@ class DataImportJobService:
             tenant_guid=tenant_guid,
             uploaded_by=uploaded_by,
             filename=filename,
+            warehouse_guid=warehouse_guid,
             status="uploaded",
         )
         self.db.add(job)
@@ -397,6 +400,8 @@ class DataImportJobService:
             raise ImportJobStateError("Import job has no stored file to commit")
         if not job.mapping_json:
             raise ImportJobStateError("Import job has no confirmed mapping — run validate first")
+        if not job.warehouse_guid:
+            raise ImportJobStateError("Import job has no warehouse — re-upload with a warehouse selected")
 
         raw = await self.storage.download(job.storage_path)
         headers, rows = _open_rows(raw, job.filename)
@@ -408,7 +413,13 @@ class DataImportJobService:
         existing_skus = set(existing_result.scalars())
 
         seen_skus: set[str] = set()
-        counters = {"imported": 0, "skipped": 0, "products_created": 0, "products_updated": 0}
+        counters = {
+            "imported": 0,
+            "skipped": 0,
+            "products_created": 0,
+            "products_updated": 0,
+            "putaway_tasks_created": 0,
+        }
         batch: list[dict[str, str]] = []
 
         for row in rows:
@@ -428,11 +439,11 @@ class DataImportJobService:
 
             batch.append(values)
             if len(batch) >= COMMIT_BATCH_SIZE:
-                await self._flush_batch(batch, tenant_guid, counters)
+                await self._flush_batch(batch, tenant_guid, job.warehouse_guid, job.guid, counters)
                 batch = []
 
         if batch:
-            await self._flush_batch(batch, tenant_guid, counters)
+            await self._flush_batch(batch, tenant_guid, job.warehouse_guid, job.guid, counters)
 
         findings = dict(job.validation_findings or {})
         findings.update(
@@ -441,6 +452,7 @@ class DataImportJobService:
                 "skipped": counters["skipped"],
                 "products_created": counters["products_created"],
                 "products_updated": counters["products_updated"],
+                "putaway_tasks_created": counters["putaway_tasks_created"],
             }
         )
         job.validation_findings = findings
@@ -451,9 +463,18 @@ class DataImportJobService:
         return counters
 
     async def _flush_batch(
-        self, batch: list[dict[str, str]], tenant_guid: uuid.UUID, counters: dict[str, int]
+        self,
+        batch: list[dict[str, str]],
+        tenant_guid: uuid.UUID,
+        warehouse_guid: uuid.UUID,
+        job_guid: uuid.UUID,
+        counters: dict[str, int],
     ) -> None:
-        """Upserts one batch of products and adds their unlocated inventory rows."""
+        """Upserts one batch of products and adds their unlocated inventory rows.
+
+        Each new unlocated inventory row also gets a matching putaway task so the
+        stock surfaces on the Putaway tab instead of just existing silently.
+        """
         skus = [values["sku"].strip() for values in batch]
         result = await self.db.execute(
             select(Product).where(Product.tenant_guid == tenant_guid, Product.sku.in_(skus))
@@ -511,16 +532,37 @@ class DataImportJobService:
         # reference them.
         await self.db.flush()
 
+        created_inventory: list[Inventory] = []
         for product, quantity in pending:
             if quantity > 0:
-                self.db.add(
-                    Inventory(
-                        tenant_guid=tenant_guid,
-                        product_guid=product.guid,
-                        batch_guid=None,
-                        layout_node_location_guid=None,
-                        quantity_on_hand=quantity,
-                    )
+                inventory = Inventory(
+                    tenant_guid=tenant_guid,
+                    product_guid=product.guid,
+                    batch_guid=None,
+                    layout_node_location_guid=None,
+                    quantity_on_hand=quantity,
                 )
+                self.db.add(inventory)
+                created_inventory.append(inventory)
+
+        # Flush so the new inventory rows have their guids before putaway tasks
+        # link back to them.
+        await self.db.flush()
+
+        for inventory in created_inventory:
+            self.db.add(
+                PutawayTask(
+                    tenant_guid=tenant_guid,
+                    warehouse_guid=warehouse_guid,
+                    product_guid=inventory.product_guid,
+                    batch_guid=inventory.batch_guid,
+                    source="inventory_upload",
+                    source_guid=job_guid,
+                    quantity=inventory.quantity_on_hand,
+                    inventory_guid=inventory.guid,
+                    status="pending",
+                )
+            )
+            counters["putaway_tasks_created"] += 1
 
         await self.db.flush()

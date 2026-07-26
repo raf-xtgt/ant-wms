@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 
 from app.dependencies import ActiveUserDep, DbDep, TenantDep
 from app.schemas.app_nwms_data_import_job_schema import (
@@ -88,6 +88,7 @@ async def upload_inventory_file(
     db: DbDep,
     tenant_guid: TenantDep,
     current_user: ActiveUserDep,
+    warehouse_guid: uuid.UUID = Form(...),
     file: UploadFile = File(...),
 ):
     """Step 1 — stores the raw .csv/.xlsx upload and returns a column preview."""
@@ -99,6 +100,7 @@ async def upload_inventory_file(
             content=content,
             tenant_guid=tenant_guid,
             uploaded_by=current_user.guid,
+            warehouse_guid=warehouse_guid,
         )
     except UnsupportedFileTypeError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

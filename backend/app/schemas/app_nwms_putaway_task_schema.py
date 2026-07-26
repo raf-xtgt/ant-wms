@@ -47,6 +47,7 @@ class PutawayTaskResponse(PutawayTaskBase):
     batch_guid: uuid.UUID | None
     inventory_guid: uuid.UUID | None
     source_guid: uuid.UUID | None
+    source_label: str | None = None
     suggested_location_guid: uuid.UUID | None
     confirmed_location_guid: uuid.UUID | None
     ai_confidence: float | None

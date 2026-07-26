@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+from app.models.app_nwms_wh_layout_node_model import WhLayoutNode
 from app.schemas.app_nwms_wh_layout_node_location_schema import (
     WhLayoutNodeLocationCreate,
     WhLayoutNodeLocationUpdate,
@@ -32,6 +33,10 @@ class WhLayoutNodeLocationService:
         self,
         tenant_guid: uuid.UUID,
         layout_node_guid: uuid.UUID | None = None,
+        warehouse_guid: uuid.UUID | None = None,
+        floor_guid: uuid.UUID | None = None,
+        search: str | None = None,
+        status: str | None = None,
         skip: int = 0,
         limit: int = 100,
     ) -> tuple[list[WhLayoutNodeLocation], int]:
@@ -43,6 +48,26 @@ class WhLayoutNodeLocationService:
         if layout_node_guid:
             query = query.where(WhLayoutNodeLocation.layout_node_guid == layout_node_guid)
             count_query = count_query.where(WhLayoutNodeLocation.layout_node_guid == layout_node_guid)
+
+        if warehouse_guid or floor_guid:
+            query = query.join(WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid)
+            count_query = count_query.join(
+                WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid
+            )
+            if warehouse_guid:
+                query = query.where(WhLayoutNode.warehouse_guid == warehouse_guid)
+                count_query = count_query.where(WhLayoutNode.warehouse_guid == warehouse_guid)
+            if floor_guid:
+                query = query.where(WhLayoutNode.floor_guid == floor_guid)
+                count_query = count_query.where(WhLayoutNode.floor_guid == floor_guid)
+
+        if search:
+            query = query.where(WhLayoutNodeLocation.location_code.ilike(f"%{search}%"))
+            count_query = count_query.where(WhLayoutNodeLocation.location_code.ilike(f"%{search}%"))
+
+        if status:
+            query = query.where(WhLayoutNodeLocation.status == status)
+            count_query = count_query.where(WhLayoutNodeLocation.status == status)
 
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()

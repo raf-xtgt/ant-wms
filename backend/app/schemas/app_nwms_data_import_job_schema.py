@@ -25,6 +25,7 @@ class DataImportJobCreate(DataImportJobBase):
     uploaded_by: uuid.UUID | None = None
     raw_dataset_urn: str | None = Field(default=None, max_length=255)
     storage_path: str | None = Field(default=None, max_length=500)
+    warehouse_guid: uuid.UUID | None = None
 
 
 class DataImportJobUpdate(BaseModel):
@@ -37,6 +38,7 @@ class DataImportJobUpdate(BaseModel):
     process_urn: str | None = Field(default=None, max_length=255)
     raw_dataset_urn: str | None = Field(default=None, max_length=255)
     storage_path: str | None = Field(default=None, max_length=500)
+    warehouse_guid: uuid.UUID | None = None
 
 
 class DataImportJobResponse(DataImportJobBase):
@@ -45,6 +47,7 @@ class DataImportJobResponse(DataImportJobBase):
     uploaded_by: uuid.UUID | None
     raw_dataset_urn: str | None
     storage_path: str | None
+    warehouse_guid: uuid.UUID | None
     status: str
     mapping_json: dict[str, Any] | None
     validation_findings: dict[str, Any] | None
@@ -102,3 +105,4 @@ class CommitResponse(BaseModel):
     skipped: int
     products_created: int
     products_updated: int
+    putaway_tasks_created: int
