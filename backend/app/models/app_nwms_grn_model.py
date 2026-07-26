@@ -19,6 +19,9 @@ class Grn(Base):
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_nwms_user.guid", ondelete="SET NULL")
     )
+    warehouse_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE")
+    )
     status: Mapped[str] = mapped_column(String(50), default="uploaded", nullable=False)
     created_date: Mapped[datetime] = mapped_column(
         DateTime(), server_default=func.now()

@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import DbDep, TenantDep
 from app.schemas.app_nwms_grn_item_schema import GrnItemCreate, GrnItemUpdate, GrnItemResponse
-from app.services.app_nwms_grn_item_service import GrnItemService
+from app.services.app_nwms_grn_item_service import GrnItemService, MissingWarehouseError
 
 router = APIRouter(prefix="/grn-items", tags=["grn-items"])
 
@@ -13,7 +13,10 @@ router = APIRouter(prefix="/grn-items", tags=["grn-items"])
 async def create_grn_item(payload: GrnItemCreate, db: DbDep, tenant_guid: TenantDep):
     """Creates a new GRN line item."""
     service = GrnItemService(db)
-    item = await service.create(payload, tenant_guid)
+    try:
+        item = await service.create(payload, tenant_guid)
+    except MissingWarehouseError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     return item
 
 

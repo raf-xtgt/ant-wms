@@ -45,6 +45,7 @@ class GrnService:
             tenant_guid=tenant_guid,
             grn_number=payload.grn_number,
             uploaded_by=payload.uploaded_by,
+            warehouse_guid=payload.warehouse_guid,
             status="uploaded",
         )
         self.db.add(grn)

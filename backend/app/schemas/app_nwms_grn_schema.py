@@ -9,6 +9,7 @@ class GrnBase(BaseModel):
 
 class GrnCreate(GrnBase):
     uploaded_by: uuid.UUID | None = None
+    warehouse_guid: uuid.UUID
 
 
 class GrnUpdate(BaseModel):
@@ -19,6 +20,7 @@ class GrnResponse(GrnBase):
     guid: uuid.UUID
     tenant_guid: uuid.UUID
     uploaded_by: uuid.UUID | None
+    warehouse_guid: uuid.UUID | None
     status: str
     created_date: datetime
 
