@@ -1,10 +1,5 @@
-import { BlankPage } from "@/components/blank-page"
+import { GoodsAllocationTabs } from "@/components/goods-allocation/GoodsAllocationTabs"
 
 export default function GoodsAllocationPage() {
-  return (
-    <BlankPage
-      title="Goods Allocation"
-      description="Slotting and inventory allocation rules will live here."
-    />
-  )
+  return <GoodsAllocationTabs />
 }

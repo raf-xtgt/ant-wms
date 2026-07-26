@@ -9,9 +9,10 @@ import type {
 const BASE = `${API_MDA_PREFIX}/products`;
 
 export const productService = {
-  list(params?: { category?: string; skip?: number; limit?: number }) {
+  list(params?: { category?: string; search?: string; skip?: number; limit?: number }) {
     const q = new URLSearchParams();
     if (params?.category) q.set("category", params.category);
+    if (params?.search) q.set("search", params.search);
     if (params?.skip !== undefined) q.set("skip", String(params.skip));
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();

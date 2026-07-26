@@ -7,6 +7,7 @@ export * from "./app_nwms_inventory_batch_model";
 export * from "./app_nwms_inventory_model";
 export * from "./app_nwms_grn_model";
 export * from "./app_nwms_grn_item_model";
+export * from "./app_nwms_putaway_task_model";
 export * from "./app_nwms_order_model";
 export * from "./app_nwms_order_item_model";
 export * from "./app_nwms_picking_route_model";

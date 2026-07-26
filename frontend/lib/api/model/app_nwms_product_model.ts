@@ -30,4 +30,6 @@ export interface ProductResponse {
   demand_rationale: string | null;
   last_analysis_date: string | null;
   created_date: string;
+  quantity_on_hand: number;
+  quantity_unassigned: number;
 }
