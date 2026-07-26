@@ -30,6 +30,9 @@ class PutawayTask(Base):
     batch_guid: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_nwms_inventory_batch.guid", ondelete="SET NULL")
     )
+    inventory_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_inventory.guid", ondelete="SET NULL")
+    )
     source: Mapped[str] = mapped_column(String(50), nullable=False)
     source_guid: Mapped[uuid.UUID | None] = mapped_column()
     quantity: Mapped[int] = mapped_column(BigInteger, nullable=False)

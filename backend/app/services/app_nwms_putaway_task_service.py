@@ -3,8 +3,13 @@ import uuid
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.schemas.app_nwms_putaway_task_schema import PutawayTaskCreate, PutawayTaskUpdate
+
+
+class PutawayTaskStateError(Exception):
+    pass
 
 
 class PutawayTaskService:
@@ -55,6 +60,7 @@ class PutawayTaskService:
             warehouse_guid=payload.warehouse_guid,
             product_guid=payload.product_guid,
             batch_guid=payload.batch_guid,
+            inventory_guid=payload.inventory_guid,
             source=payload.source,
             source_guid=payload.source_guid,
             quantity=payload.quantity,
@@ -90,3 +96,69 @@ class PutawayTaskService:
         await self.db.delete(task)
         await self.db.commit()
         return True
+
+    async def confirm_placement(
+        self,
+        task_guid: uuid.UUID,
+        tenant_guid: uuid.UUID,
+        current_user_guid: uuid.UUID,
+        location_guid_override: uuid.UUID | None = None,
+    ) -> PutawayTask | None:
+        """Marks a task's location as physically confirmed and locates the stock.
+
+        Writes across two tables in one transaction: the task moves to 'stored',
+        and the inventory it represents gains its confirmed location.
+        """
+        task = await self.get_by_guid(task_guid, tenant_guid)
+        if task is None:
+            return None
+
+        if task.status != "allocated":
+            raise PutawayTaskStateError(
+                f"Putaway task must be in 'allocated' status to confirm placement (currently '{task.status}')"
+            )
+
+        confirmed_location = location_guid_override or task.suggested_location_guid
+        if confirmed_location is None:
+            raise PutawayTaskStateError(
+                "Putaway task has no suggested location — provide location_guid to confirm placement"
+            )
+
+        if task.inventory_guid is not None:
+            # Primary path: move the specific unlocated row this task represents,
+            # rather than creating a second row for stock that already exists.
+            result = await self.db.execute(
+                select(Inventory).where(
+                    Inventory.guid == task.inventory_guid,
+                    Inventory.tenant_guid == tenant_guid,
+                )
+            )
+            inventory = result.scalar_one_or_none()
+            if inventory is None:
+                raise PutawayTaskStateError(
+                    "Putaway task references an inventory row that no longer exists"
+                )
+            inventory.layout_node_location_guid = confirmed_location
+        else:
+            # Fallback for tasks created before the inventory linkage existed, or
+            # created manually: record the stock as located at the confirmed spot.
+            self.db.add(
+                Inventory(
+                    tenant_guid=tenant_guid,
+                    product_guid=task.product_guid,
+                    batch_guid=task.batch_guid,
+                    layout_node_location_guid=confirmed_location,
+                    quantity_on_hand=task.quantity,
+                )
+            )
+
+        task.confirmed_location_guid = confirmed_location
+        task.status = "stored"
+        # Audit trail of who confirmed the physical placement — never overwrite an
+        # existing assignee.
+        if task.assigned_user_guid is None:
+            task.assigned_user_guid = current_user_guid
+
+        await self.db.commit()
+        await self.db.refresh(task)
+        return task

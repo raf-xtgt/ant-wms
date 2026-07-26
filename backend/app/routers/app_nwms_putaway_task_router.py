@@ -2,13 +2,14 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from app.dependencies import DbDep, TenantDep
+from app.dependencies import ActiveUserDep, DbDep, TenantDep
 from app.schemas.app_nwms_putaway_task_schema import (
+    ConfirmPlacementRequest,
     PutawayTaskCreate,
     PutawayTaskUpdate,
     PutawayTaskResponse,
 )
-from app.services.app_nwms_putaway_task_service import PutawayTaskService
+from app.services.app_nwms_putaway_task_service import PutawayTaskService, PutawayTaskStateError
 
 router = APIRouter(prefix="/putaway-tasks", tags=["putaway-tasks"])
 
@@ -71,3 +72,28 @@ async def delete_putaway_task(task_guid: uuid.UUID, db: DbDep, tenant_guid: Tena
     deleted = await service.delete(task_guid, tenant_guid)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Putaway task not found")
+
+
+@router.post("/{task_guid}/confirm-placement", response_model=PutawayTaskResponse)
+async def confirm_putaway_placement(
+    task_guid: uuid.UUID,
+    db: DbDep,
+    tenant_guid: TenantDep,
+    current_user: ActiveUserDep,
+    payload: ConfirmPlacementRequest | None = None,
+):
+    """Confirms a task's physical placement and locates its inventory."""
+    service = PutawayTaskService(db)
+    try:
+        task = await service.confirm_placement(
+            task_guid,
+            tenant_guid,
+            current_user_guid=current_user.guid,
+            location_guid_override=payload.location_guid if payload else None,
+        )
+    except PutawayTaskStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Putaway task not found")
+    return task

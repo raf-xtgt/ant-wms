@@ -12,6 +12,7 @@ class PutawayTaskBase(BaseModel):
 
 class PutawayTaskCreate(PutawayTaskBase):
     batch_guid: uuid.UUID | None = None
+    inventory_guid: uuid.UUID | None = None
     source_guid: uuid.UUID | None = None
     suggested_location_guid: uuid.UUID | None = None
     confirmed_location_guid: uuid.UUID | None = None
@@ -29,10 +30,22 @@ class PutawayTaskUpdate(BaseModel):
     assigned_user_guid: uuid.UUID | None = None
 
 
+class ConfirmPlacementRequest(BaseModel):
+    """Optional body for confirm-placement.
+
+    `location_guid` overrides the task's suggested location when the stock
+    physically ended up somewhere else. Omitted (or null) means confirm the
+    suggested location as-is.
+    """
+
+    location_guid: uuid.UUID | None = None
+
+
 class PutawayTaskResponse(PutawayTaskBase):
     guid: uuid.UUID
     tenant_guid: uuid.UUID
     batch_guid: uuid.UUID | None
+    inventory_guid: uuid.UUID | None
     source_guid: uuid.UUID | None
     suggested_location_guid: uuid.UUID | None
     confirmed_location_guid: uuid.UUID | None
