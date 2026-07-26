@@ -629,7 +629,7 @@ export default function WarehouseLayoutEditor({
           const codes: string[] = []
           for (let s = 1; s <= shelves; s++) {
             for (let b = 1; b <= bins; b++) {
-              codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}-${runningNumber}`)
+              codes.push(`${row}-${aisle}-${pad(s)}-${pad(b)}-${runningNumber}-*`)
             }
           }
           generatedCodes = codes
@@ -1114,7 +1114,7 @@ function Inspector({
               {!isSaved && (
                 <p className="rounded-md border border-dashed border-border bg-muted/40 p-3 text-xs text-muted-foreground">
                   Save the layout to generate{" "}
-                  <span className="font-mono">Row-Aisle-Shelf-Bin</span> location
+                  <span className="font-mono">Row-Aisle-Shelf-Bin-NodeRN-LocRN</span> location
                   codes and printable QR labels.
                 </p>
               )}

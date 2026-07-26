@@ -24,7 +24,8 @@ class WhLayoutNodeLocation(Base):
     shelf_number: Mapped[int] = mapped_column(BigInteger, nullable=False)
     bin_number: Mapped[int] = mapped_column(BigInteger, nullable=False)
     qr_code_token: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    running_no: Mapped[str | None] = mapped_column(String(100))
+    node_running_number: Mapped[str | None] = mapped_column(String(100))
+    running_number: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(50), default="active", nullable=False)
     created_date: Mapped[datetime] = mapped_column(
         DateTime(), server_default=func.now()

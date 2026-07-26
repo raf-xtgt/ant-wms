@@ -10,7 +10,8 @@ from app.schemas.app_nwms_wh_layout_node_schema import WhLayoutNodeCreate, WhLay
 
 
 
-RUNNING_NUMBER_START = 10000
+RUNNING_NUMBER_START = 100
+LOCATION_RUNNING_NUMBER_START = 1000
 
 
 class WhLayoutNodeService:
@@ -18,7 +19,7 @@ class WhLayoutNodeService:
         self.db = db
 
     async def _next_running_number(self, tenant_guid: uuid.UUID) -> int:
-        """Return the next running_number for this tenant (starts at 10000)."""
+        """Return the next running_number for this tenant (starts at 100)."""
         result = await self.db.execute(
             select(func.max(func.cast(WhLayoutNode.running_number, BigInteger))).where(
                 WhLayoutNode.tenant_guid == tenant_guid,
@@ -28,6 +29,19 @@ class WhLayoutNodeService:
         current_max = result.scalar_one_or_none()
         if current_max is None:
             return RUNNING_NUMBER_START
+        return current_max + 1
+
+    async def _next_location_running_number(self, tenant_guid: uuid.UUID) -> int:
+        """Return the next running_number for locations in this tenant (starts at 1000)."""
+        result = await self.db.execute(
+            select(func.max(func.cast(WhLayoutNodeLocation.running_number, BigInteger))).where(
+                WhLayoutNodeLocation.tenant_guid == tenant_guid,
+                WhLayoutNodeLocation.running_number.isnot(None),
+            )
+        )
+        current_max = result.scalar_one_or_none()
+        if current_max is None:
+            return LOCATION_RUNNING_NUMBER_START
         return current_max + 1
 
     async def get_by_guid(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> WhLayoutNode | None:
@@ -127,6 +141,7 @@ class WhLayoutNodeService:
         created_nodes = []
         # 2. Recreate nodes with auto-assigned running_numbers
         next_rn = await self._next_running_number(tenant_guid)
+        next_loc_rn = await self._next_location_running_number(tenant_guid)
         for item in payload.nodes:
             running_number = str(next_rn)
             next_rn += 1
@@ -160,7 +175,9 @@ class WhLayoutNodeService:
                 
                 for s in range(1, shelves + 1):
                     for b in range(1, bins + 1):
-                        location_code = f"{row}-{aisle}-{s:02d}-{b:02d}-{running_number}"
+                        loc_running_number = str(next_loc_rn)
+                        next_loc_rn += 1
+                        location_code = f"{row}-{aisle}-{s:02d}-{b:02d}-{running_number}-{loc_running_number}"
                         location = WhLayoutNodeLocation(
                             tenant_guid=tenant_guid,
                             layout_node_guid=node.guid,
@@ -170,7 +187,8 @@ class WhLayoutNodeService:
                             shelf_number=s,
                             bin_number=b,
                             qr_code_token=f"qr_{uuid.uuid4().hex[:16]}",
-                            running_no=running_number,
+                            node_running_number=running_number,
+                            running_number=loc_running_number,
                             status="active",
                         )
                         self.db.add(location)
