@@ -14,6 +14,7 @@ from app.routers import app_nwms_inventory_batch_router
 from app.routers import app_nwms_inventory_router
 from app.routers import app_nwms_grn_router
 from app.routers import app_nwms_grn_item_router
+from app.routers import app_nwms_putaway_task_router
 from app.routers import app_nwms_order_router
 from app.routers import app_nwms_order_item_router
 from app.routers import app_nwms_picking_route_router
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
     # Domain 4: Goods Allocation
     app.include_router(app_nwms_grn_router.router, prefix=url_prefix, tags=["goods-received-notes"])
     app.include_router(app_nwms_grn_item_router.router, prefix=url_prefix, tags=["grn-items"])
+    app.include_router(app_nwms_putaway_task_router.router, prefix=url_prefix, tags=["putaway-tasks"])
 
     # Domain 5: Order Fulfillment
     app.include_router(app_nwms_order_router.router, prefix=url_prefix, tags=["orders"])

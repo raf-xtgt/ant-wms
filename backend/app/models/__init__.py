@@ -19,6 +19,7 @@ from app.models.app_nwms_inventory_model import Inventory
 # Domain 4: Goods Allocation
 from app.models.app_nwms_grn_model import Grn
 from app.models.app_nwms_grn_item_model import GrnItem
+from app.models.app_nwms_putaway_task_model import PutawayTask
 
 # Domain 5: Order Fulfillment
 from app.models.app_nwms_order_model import Order
@@ -44,6 +45,7 @@ __all__ = [
     "Inventory",
     "Grn",
     "GrnItem",
+    "PutawayTask",
     "Order",
     "OrderItem",
     "PickingRoute",
