@@ -38,5 +38,9 @@ class ProductResponse(ProductBase):
     demand_rationale: str | None
     last_analysis_date: datetime | None
     created_date: datetime
+    quantity_on_hand: int = Field(default=0, description="Sum of on-hand quantity across all locations")
+    quantity_unassigned: int = Field(
+        default=0, description="On-hand quantity not yet assigned to a storage location"
+    )
 
     model_config = {"from_attributes": True}
