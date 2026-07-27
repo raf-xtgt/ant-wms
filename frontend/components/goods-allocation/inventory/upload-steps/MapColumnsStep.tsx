@@ -97,12 +97,12 @@ export function MapColumnsStep({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="max-h-80 space-y-2 overflow-y-auto">
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="max-h-80 space-y-2 overflow-y-auto overflow-x-hidden">
         {preview.headers.map((header, index) => (
           <div
             key={header}
-            className="flex items-center gap-3 rounded-md border border-border p-2.5"
+            className="grid grid-cols-[1fr_12rem] items-center gap-3 rounded-md border border-border p-2.5"
           >
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-foreground">&quot;{header}&quot;</p>
@@ -118,7 +118,7 @@ export function MapColumnsStep({
               value={mapping[header] ?? IGNORE_VALUE}
               onValueChange={(value) => handleFieldChange(header, value)}
             >
-              <SelectTrigger className="w-48 shrink-0">
+              <SelectTrigger className="w-full">
                 <SelectValue placeholder="Ignore" />
               </SelectTrigger>
               <SelectContent>
