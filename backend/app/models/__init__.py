@@ -29,6 +29,7 @@ from app.models.app_nwms_picking_step_model import PickingStep
 
 # Domain 6: Agent Activity
 from app.models.app_nwms_data_import_job_model import DataImportJob
+from app.models.app_nwms_grn_import_job_model import GrnImportJob
 from app.models.app_nwms_shuffle_task_model import ShuffleTask
 
 __all__ = [
@@ -51,5 +52,6 @@ __all__ = [
     "PickingRoute",
     "PickingStep",
     "DataImportJob",
+    "GrnImportJob",
     "ShuffleTask",
 ]

@@ -1,10 +1,6 @@
-import csv
-import io
 import uuid
-from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
 
-from openpyxl import load_workbook
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,29 +14,33 @@ from app.schemas.app_nwms_data_import_job_schema import (
     DataImportJobCreate,
     DataImportJobUpdate,
 )
+from app.services.file_row_streaming import (
+    CONTENT_TYPES,
+    CSV_SUFFIX,
+    XLSX_SUFFIX,
+    EmptyFileError,
+    UnsupportedFileTypeError,
+    is_blank as _is_blank,
+    open_rows as _open_rows,
+)
 from app.services.storage_service import StorageService, build_object_path
+
+# Re-exported so existing importers (the router, tests) keep resolving these from
+# here even though they now live in file_row_streaming.
+__all__ = [
+    "DataImportJobService",
+    "EmptyFileError",
+    "ImportJobStateError",
+    "InvalidMappingError",
+    "UnsupportedFileTypeError",
+]
 
 PREVIEW_ROW_LIMIT = 20
 MAX_REPORTED_ISSUES = 50
 COMMIT_BATCH_SIZE = 500
 
-CSV_SUFFIX = ".csv"
-XLSX_SUFFIX = ".xlsx"
-CONTENT_TYPES = {
-    CSV_SUFFIX: "text/csv",
-    XLSX_SUFFIX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-}
-
 SEVERITY_ERROR = "error"
 SEVERITY_WARNING = "warning"
-
-
-class UnsupportedFileTypeError(Exception):
-    pass
-
-
-class EmptyFileError(Exception):
-    pass
 
 
 class InvalidMappingError(Exception):
@@ -49,55 +49,6 @@ class InvalidMappingError(Exception):
 
 class ImportJobStateError(Exception):
     pass
-
-
-# ---------------------------------------------------------------------------
-# Row streaming
-#
-# Both readers are lazy: the file is never materialised as a list of parsed rows.
-# Callers pull rows one at a time and keep only bounded state (counters, the SKU
-# set needed for duplicate detection, and at most COMMIT_BATCH_SIZE pending rows).
-# ---------------------------------------------------------------------------
-
-
-def _iter_csv_rows(raw: bytes) -> Iterator[list[str]]:
-    buffer = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="")
-    for row in csv.reader(buffer):
-        yield [(cell or "").strip() for cell in row]
-
-
-def _iter_xlsx_rows(raw: bytes) -> Iterator[list[str]]:
-    workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-    try:
-        worksheet = workbook.active
-        if worksheet is None:
-            return
-        for row in worksheet.iter_rows(values_only=True):
-            yield ["" if cell is None else str(cell).strip() for cell in row]
-    finally:
-        workbook.close()
-
-
-def _iter_rows(raw: bytes, filename: str) -> Iterator[list[str]]:
-    if filename.lower().endswith(CSV_SUFFIX):
-        yield from _iter_csv_rows(raw)
-    elif filename.lower().endswith(XLSX_SUFFIX):
-        yield from _iter_xlsx_rows(raw)
-    else:
-        raise UnsupportedFileTypeError(f"Unsupported file type: {filename}")
-
-
-def _open_rows(raw: bytes, filename: str) -> tuple[list[str], Iterator[list[str]]]:
-    """Returns the header row plus a lazy iterator positioned at the first data row."""
-    rows = _iter_rows(raw, filename)
-    headers = next(rows, None)
-    if headers is None or not any(headers):
-        raise EmptyFileError("File contains no header row")
-    return [header.strip() for header in headers], rows
-
-
-def _is_blank(row: list[str]) -> bool:
-    return not any(cell.strip() for cell in row)
 
 
 # ---------------------------------------------------------------------------
