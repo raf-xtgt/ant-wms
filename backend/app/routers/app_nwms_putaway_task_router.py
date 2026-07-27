@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from app.dependencies import ActiveUserDep, DbDep, TenantDep
 from app.schemas.app_nwms_putaway_task_schema import (
     ConfirmPlacementRequest,
+    PutawayTaskBoardResponse,
     PutawayTaskCreate,
     PutawayTaskUpdate,
     PutawayTaskResponse,
@@ -43,6 +44,30 @@ async def list_putaway_tasks(
         limit=limit,
     )
     return tasks
+
+
+# Declared above /{task_guid} so the literal "board" segment isn't swallowed by
+# the path parameter.
+@router.get("/board", response_model=PutawayTaskBoardResponse)
+async def get_putaway_board(
+    db: DbDep,
+    tenant_guid: TenantDep,
+    warehouse_guid: uuid.UUID | None = Query(default=None),
+    source: str | None = Query(default=None),
+    search: str | None = Query(default=None, description="Case-insensitive match on product SKU or name"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
+):
+    """Lists putaway tasks joined with product and location display fields."""
+    service = PutawayTaskService(db)
+    return await service.get_board(
+        tenant_guid,
+        warehouse_guid=warehouse_guid,
+        source=source,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.get("/{task_guid}", response_model=PutawayTaskResponse)

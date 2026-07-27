@@ -2,19 +2,13 @@
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import type {
-  ProductResponse,
-  PutawayTaskResponse,
-  WhLayoutNodeLocationResponse,
-} from "@/lib/api/model"
+import type { PutawayTaskBoardItem } from "@/lib/api/model"
 
 interface PutawayTableProps {
-  tasks: PutawayTaskResponse[]
-  productMap: Map<string, ProductResponse>
-  locationMap: Map<string, WhLayoutNodeLocationResponse>
-  onAssign: (task: PutawayTaskResponse) => void
-  onConfirm: (task: PutawayTaskResponse) => void
-  onViewDetails: (task: PutawayTaskResponse) => void
+  tasks: PutawayTaskBoardItem[]
+  onAssign: (task: PutawayTaskBoardItem) => void
+  onConfirm: (task: PutawayTaskBoardItem) => void
+  onViewDetails: (task: PutawayTaskBoardItem) => void
 }
 
 const STATUS_BADGE: Record<string, { label: string; variant: "outline" | "secondary" | "default" }> = {
@@ -24,24 +18,18 @@ const STATUS_BADGE: Record<string, { label: string; variant: "outline" | "second
   completed: { label: "Placed", variant: "default" },
 }
 
-function resolveLocationCode(
-  task: PutawayTaskResponse,
-  locationMap: Map<string, WhLayoutNodeLocationResponse>
-): string {
-  const guid =
+function resolveLocationCode(task: PutawayTaskBoardItem): string {
+  const code =
     task.status === "pending"
       ? null
       : task.status === "allocated"
-        ? task.suggested_location_guid
-        : (task.confirmed_location_guid ?? task.suggested_location_guid)
-  if (!guid) return "— Unassigned"
-  return locationMap.get(guid)?.location_code ?? "— Unassigned"
+        ? task.suggested_location_code
+        : (task.confirmed_location_code ?? task.suggested_location_code)
+  return code ?? "— Unassigned"
 }
 
 export function PutawayTable({
   tasks,
-  productMap,
-  locationMap,
   onAssign,
   onConfirm,
   onViewDetails,
@@ -60,9 +48,8 @@ export function PutawayTable({
       </thead>
       <tbody>
         {tasks.map((task) => {
-          const product = productMap.get(task.product_guid)
           const badge = STATUS_BADGE[task.status] ?? { label: task.status, variant: "outline" as const }
-          const locationCode = resolveLocationCode(task, locationMap)
+          const locationCode = resolveLocationCode(task)
 
           return (
             <tr
@@ -71,8 +58,8 @@ export function PutawayTable({
               onClick={() => onViewDetails(task)}
             >
               <td className="px-6 py-2.5">
-                <p className="font-medium text-foreground">{product?.sku ?? task.product_guid}</p>
-                <p className="text-xs text-muted-foreground">{product?.name ?? "—"}</p>
+                <p className="font-medium text-foreground">{task.product_sku}</p>
+                <p className="text-xs text-muted-foreground">{task.product_name}</p>
               </td>
               <td className="px-6 py-2.5 text-right tabular-nums">{task.quantity}</td>
               <td className="px-6 py-2.5 text-muted-foreground">{task.source_label ?? "—"}</td>

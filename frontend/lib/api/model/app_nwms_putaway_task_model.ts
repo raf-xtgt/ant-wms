@@ -46,3 +46,24 @@ export interface PutawayTaskResponse {
 export interface ConfirmPlacementRequest {
   location_guid?: string | null;
 }
+
+/** A task pre-joined with the display fields the putaway board needs. */
+export interface PutawayTaskBoardItem extends PutawayTaskResponse {
+  product_sku: string;
+  product_name: string;
+  suggested_location_code: string | null;
+  confirmed_location_code: string | null;
+}
+
+export interface PutawayStatusCounts {
+  total: number;
+  unallocated: number;
+  pending_placement: number;
+  placed: number;
+}
+
+export interface PutawayTaskBoardResponse {
+  items: PutawayTaskBoardItem[];
+  total: number;
+  counts: PutawayStatusCounts;
+}

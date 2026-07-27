@@ -1,14 +1,21 @@
 import uuid
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.app_nwms_data_import_job_model import DataImportJob
 from app.models.app_nwms_grn_item_model import GrnItem
 from app.models.app_nwms_grn_model import Grn
 from app.models.app_nwms_inventory_model import Inventory
+from app.models.app_nwms_product_model import Product
 from app.models.app_nwms_putaway_task_model import PutawayTask
-from app.schemas.app_nwms_putaway_task_schema import PutawayTaskCreate, PutawayTaskUpdate
+from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+from app.schemas.app_nwms_putaway_task_schema import (
+    PutawayTaskBoardItem,
+    PutawayTaskCreate,
+    PutawayTaskUpdate,
+)
 
 
 class PutawayTaskStateError(Exception):
@@ -113,6 +120,126 @@ class PutawayTaskService:
         self._apply_source_labels(tasks, labels)
 
         return tasks, total
+
+    async def get_board(
+        self,
+        tenant_guid: uuid.UUID,
+        warehouse_guid: uuid.UUID | None = None,
+        source: str | None = None,
+        search: str | None = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> dict:
+        """Returns one page of board rows plus whole-result-set status counts.
+
+        Product and location display fields are joined in so the board doesn't
+        have to resolve them per row. The counts cover every task matching the
+        filters, not just the current page.
+        """
+        SuggestedLoc = aliased(WhLayoutNodeLocation)
+        ConfirmedLoc = aliased(WhLayoutNodeLocation)
+
+        def apply_filters(stmt):
+            stmt = stmt.where(PutawayTask.tenant_guid == tenant_guid)
+            if warehouse_guid:
+                stmt = stmt.where(PutawayTask.warehouse_guid == warehouse_guid)
+            if source:
+                stmt = stmt.where(PutawayTask.source == source)
+            if search:
+                pattern = f"%{search}%"
+                stmt = stmt.where(
+                    or_(Product.sku.ilike(pattern), Product.name.ilike(pattern))
+                )
+            return stmt
+
+        query = (
+            apply_filters(
+                select(
+                    PutawayTask,
+                    Product.sku,
+                    Product.name,
+                    SuggestedLoc.location_code,
+                    ConfirmedLoc.location_code,
+                )
+                .join(Product, Product.guid == PutawayTask.product_guid)
+                .outerjoin(SuggestedLoc, SuggestedLoc.guid == PutawayTask.suggested_location_guid)
+                .outerjoin(ConfirmedLoc, ConfirmedLoc.guid == PutawayTask.confirmed_location_guid)
+            )
+            .order_by(PutawayTask.created_date.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+
+        # All four tallies come back on a single row via FILTER, so no GROUP BY
+        # and no second round trip. Product is joined unconditionally to keep
+        # the counts over exactly the same row set as the page above.
+        counts_query = apply_filters(
+            select(
+                func.count().label("total"),
+                func.count().filter(PutawayTask.status == "pending").label("unallocated"),
+                func.count().filter(PutawayTask.status == "allocated").label("pending_placement"),
+                func.count()
+                .filter(PutawayTask.status.in_(["stored", "completed"]))
+                .label("placed"),
+            )
+            .select_from(PutawayTask)
+            .join(Product, Product.guid == PutawayTask.product_guid)
+        )
+
+        result = await self.db.execute(query)
+        rows = result.all()
+        tasks = [row[0] for row in rows]
+
+        labels = await self._fetch_source_labels(tasks, tenant_guid)
+        self._apply_source_labels(tasks, labels)
+
+        counts_result = await self.db.execute(counts_query)
+        counts_row = counts_result.one()
+
+        items = [
+            PutawayTaskBoardItem(
+                guid=task.guid,
+                tenant_guid=task.tenant_guid,
+                warehouse_guid=task.warehouse_guid,
+                product_guid=task.product_guid,
+                batch_guid=task.batch_guid,
+                inventory_guid=task.inventory_guid,
+                source=task.source,
+                source_guid=task.source_guid,
+                source_label=task.source_label,
+                quantity=task.quantity,
+                suggested_location_guid=task.suggested_location_guid,
+                confirmed_location_guid=task.confirmed_location_guid,
+                ai_confidence=task.ai_confidence,
+                ai_allocation_rationale=task.ai_allocation_rationale,
+                status=task.status,
+                assigned_user_guid=task.assigned_user_guid,
+                created_date=task.created_date,
+                updated_date=task.updated_date,
+                product_sku=product_sku,
+                product_name=product_name,
+                suggested_location_code=suggested_location_code,
+                confirmed_location_code=confirmed_location_code,
+            )
+            for (
+                task,
+                product_sku,
+                product_name,
+                suggested_location_code,
+                confirmed_location_code,
+            ) in rows
+        ]
+
+        return {
+            "items": items,
+            "total": counts_row.total,
+            "counts": {
+                "total": counts_row.total,
+                "unallocated": counts_row.unallocated,
+                "pending_placement": counts_row.pending_placement,
+                "placed": counts_row.placed,
+            },
+        }
 
     async def create(self, payload: PutawayTaskCreate, tenant_guid: uuid.UUID) -> PutawayTask:
         task = PutawayTask(

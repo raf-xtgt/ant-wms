@@ -58,3 +58,28 @@ class PutawayTaskResponse(PutawayTaskBase):
     updated_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class PutawayTaskBoardItem(PutawayTaskResponse):
+    """A task pre-joined with the display fields the putaway board needs.
+
+    Saves the board from a per-row product/location lookup round trip.
+    """
+
+    product_sku: str
+    product_name: str
+    suggested_location_code: str | None = None
+    confirmed_location_code: str | None = None
+
+
+class PutawayStatusCounts(BaseModel):
+    total: int
+    unallocated: int
+    pending_placement: int
+    placed: int
+
+
+class PutawayTaskBoardResponse(BaseModel):
+    items: list[PutawayTaskBoardItem]
+    total: int
+    counts: PutawayStatusCounts

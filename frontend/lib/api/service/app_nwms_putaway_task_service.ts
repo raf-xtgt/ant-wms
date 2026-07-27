@@ -1,6 +1,7 @@
 import { API_MDA_PREFIX } from "@/lib/api/constants";
 import { apiFetch } from "@/lib/utils";
 import type {
+  PutawayTaskBoardResponse,
   PutawayTaskCreate,
   PutawayTaskUpdate,
   PutawayTaskResponse,
@@ -24,6 +25,23 @@ export const putawayTaskService = {
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();
     return apiFetch<PutawayTaskResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
+  },
+
+  getBoard(params?: {
+    warehouse_guid?: string;
+    source?: string;
+    search?: string;
+    skip?: number;
+    limit?: number;
+  }) {
+    const q = new URLSearchParams();
+    if (params?.warehouse_guid) q.set("warehouse_guid", params.warehouse_guid);
+    if (params?.source) q.set("source", params.source);
+    if (params?.search) q.set("search", params.search);
+    if (params?.skip !== undefined) q.set("skip", String(params.skip));
+    if (params?.limit !== undefined) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return apiFetch<PutawayTaskBoardResponse>(`${BASE}/board${qs ? `?${qs}` : ""}`);
   },
 
   get(guid: string) {

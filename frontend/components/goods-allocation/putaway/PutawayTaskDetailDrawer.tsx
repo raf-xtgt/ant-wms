@@ -9,42 +9,33 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
-import type {
-  ProductResponse,
-  PutawayTaskResponse,
-  WhLayoutNodeLocationResponse,
-} from "@/lib/api/model"
+import type { PutawayTaskBoardItem } from "@/lib/api/model"
 
 interface PutawayTaskDetailDrawerProps {
-  task: PutawayTaskResponse
-  product: ProductResponse | null
-  locationMap: Map<string, WhLayoutNodeLocationResponse>
+  task: PutawayTaskBoardItem
   onClose: () => void
-  onAssign: (task: PutawayTaskResponse) => void
+  onAssign: (task: PutawayTaskBoardItem) => void
 }
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" })
 
 export function PutawayTaskDetailDrawer({
   task,
-  product,
-  locationMap,
   onClose,
   onAssign,
 }: PutawayTaskDetailDrawerProps) {
   const isUnallocated = task.status === "pending"
-  const displayLocationGuid =
+  const locationCode =
     task.status === "allocated"
-      ? task.suggested_location_guid
-      : (task.confirmed_location_guid ?? task.suggested_location_guid)
-  const location = displayLocationGuid ? (locationMap.get(displayLocationGuid) ?? null) : null
+      ? task.suggested_location_code
+      : (task.confirmed_location_code ?? task.suggested_location_code)
 
   return (
     <Sheet open onOpenChange={(next) => !next && onClose()}>
       <SheetContent className="flex flex-col">
         <SheetHeader>
-          <SheetTitle>Putaway Task — {product?.sku ?? task.product_guid}</SheetTitle>
-          <SheetDescription>{product?.name ?? "Unknown product"}</SheetDescription>
+          <SheetTitle>Putaway Task — {task.product_sku}</SheetTitle>
+          <SheetDescription>{task.product_name}</SheetDescription>
         </SheetHeader>
 
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto text-sm">
@@ -70,8 +61,8 @@ export function PutawayTaskDetailDrawer({
               <p className="mt-1 text-muted-foreground">
                 Not yet assigned. This stock is on-hand but has no storage location.
               </p>
-            ) : location ? (
-              <p className="mt-1 font-medium text-foreground">{location.location_code}</p>
+            ) : locationCode ? (
+              <p className="mt-1 font-medium text-foreground">{locationCode}</p>
             ) : (
               <p className="mt-1 text-muted-foreground">Location details unavailable.</p>
             )}

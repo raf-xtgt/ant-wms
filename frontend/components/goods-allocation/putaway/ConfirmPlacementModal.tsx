@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { putawayTaskService, whLayoutNodeLocationService } from "@/lib/api/service"
-import type { PutawayTaskResponse, WhLayoutNodeLocationResponse } from "@/lib/api/model"
+import type { PutawayTaskBoardItem, WhLayoutNodeLocationResponse } from "@/lib/api/model"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -16,15 +16,13 @@ import {
 } from "@/components/ui/select"
 
 interface ConfirmPlacementModalProps {
-  task: PutawayTaskResponse
-  location: WhLayoutNodeLocationResponse | null
+  task: PutawayTaskBoardItem
   onClose: () => void
   onConfirmed: () => void
 }
 
 export function ConfirmPlacementModal({
   task,
-  location,
   onClose,
   onConfirmed,
 }: ConfirmPlacementModalProps) {
@@ -77,7 +75,9 @@ export function ConfirmPlacementModal({
         <div className="space-y-1 text-sm">
           <p>
             Assigned location:{" "}
-            <span className="font-medium text-foreground">{location?.location_code ?? "—"}</span>
+            <span className="font-medium text-foreground">
+              {task.suggested_location_code ?? "—"}
+            </span>
           </p>
           <p>
             Quantity: <span className="font-medium text-foreground">{task.quantity}</span>
