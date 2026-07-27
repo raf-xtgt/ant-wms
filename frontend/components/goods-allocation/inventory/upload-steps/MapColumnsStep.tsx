@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { dataImportJobService } from "@/lib/api/service"
 import {
   CANONICAL_FIELDS,
@@ -48,6 +48,30 @@ export function MapColumnsStep({
 }: MapColumnsStepProps) {
   const [validating, setValidating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const hasAutoFilledRef = useRef(false)
+
+  // Pre-fill headers whose name is already an exact canonical field, once per mount.
+  // Deliberately mount-only: re-running would fight manual overrides.
+  useEffect(() => {
+    if (hasAutoFilledRef.current) return
+    hasAutoFilledRef.current = true
+
+    const claimed = new Set(Object.values(mapping).filter(Boolean))
+    const autoFilled: Record<string, CanonicalField> = {}
+
+    for (const header of preview.headers) {
+      if (header in mapping) continue
+      const match = CANONICAL_FIELDS.find((field) => field === header.trim().toLowerCase())
+      if (!match || claimed.has(match)) continue
+      autoFilled[header] = match
+      claimed.add(match)
+    }
+
+    if (Object.keys(autoFilled).length > 0) {
+      onMappingChange({ ...autoFilled, ...mapping })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const mappedFields = new Set(Object.values(mapping).filter(Boolean))
   const missingRequired = REQUIRED_CANONICAL_FIELDS.filter((field) => !mappedFields.has(field))

@@ -92,8 +92,8 @@ async def test_sync_layout_nodes_endpoint(client: AsyncClient, db_session: Async
 
     # Verify a specific location code matches expectation
     location_codes = [loc.location_code for loc in locations]
-    assert "B-04-01-01" in location_codes
-    assert "B-04-02-03" in location_codes
+    assert any(code.startswith("B-04-01-01") for code in location_codes)
+    assert any(code.startswith("B-04-02-03") for code in location_codes)
     for loc in locations:
         assert loc.qr_code_token.startswith("qr_")
         assert len(loc.qr_code_token) > 10

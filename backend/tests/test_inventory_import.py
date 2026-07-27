@@ -55,10 +55,18 @@ def fake_storage(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def auth_headers(client: AsyncClient):
+async def setup_test_data(client: AsyncClient):
     response = await client.post("/auth/setup-test-tenant")
     assert response.status_code == 201
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+    token = response.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    
+    # Create warehouse required for upload
+    wh_res = await client.post("/api/nwms/warehouses", json={"name": "Import Test WH"}, headers=headers)
+    assert wh_res.status_code == 201
+    warehouse_guid = wh_res.json()["guid"]
+
+    return headers, warehouse_guid
 
 
 def _xlsx_bytes(rows: list[list]) -> bytes:
@@ -73,12 +81,14 @@ def _xlsx_bytes(rows: list[list]) -> bytes:
 
 @pytest.mark.asyncio
 async def test_upload_returns_headers_and_capped_sample(
-    client: AsyncClient, auth_headers, fake_storage
+    client: AsyncClient, setup_test_data, fake_storage
 ):
     """Upload stores the raw file and previews only the header plus sample rows."""
+    auth_headers, warehouse_guid = setup_test_data
     response = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     assert response.status_code == 201
@@ -94,10 +104,12 @@ async def test_upload_returns_headers_and_capped_sample(
 
 
 @pytest.mark.asyncio
-async def test_upload_rejects_unsupported_extension(client: AsyncClient, auth_headers, fake_storage):
+async def test_upload_rejects_unsupported_extension(client: AsyncClient, setup_test_data, fake_storage):
+    auth_headers, warehouse_guid = setup_test_data
     response = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("notes.txt", b"nope", "text/plain")},
     )
     assert response.status_code == 400
@@ -106,12 +118,14 @@ async def test_upload_rejects_unsupported_extension(client: AsyncClient, auth_he
 
 @pytest.mark.asyncio
 async def test_validate_flags_each_row_level_check(
-    client: AsyncClient, auth_headers, fake_storage, db_session: AsyncSession
+    client: AsyncClient, setup_test_data, fake_storage, db_session: AsyncSession
 ):
     """Every row is streamed and checked; findings are persisted onto the job."""
+    auth_headers, warehouse_guid = setup_test_data
     upload = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     job_guid = upload.json()["job_guid"]
@@ -143,11 +157,13 @@ async def test_validate_flags_each_row_level_check(
 
 @pytest.mark.asyncio
 async def test_validate_rejects_mapping_without_required_fields(
-    client: AsyncClient, auth_headers, fake_storage
+    client: AsyncClient, setup_test_data, fake_storage
 ):
+    auth_headers, warehouse_guid = setup_test_data
     upload = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     job_guid = upload.json()["job_guid"]
@@ -163,12 +179,14 @@ async def test_validate_rejects_mapping_without_required_fields(
 
 @pytest.mark.asyncio
 async def test_commit_writes_products_and_unlocated_inventory(
-    client: AsyncClient, auth_headers, fake_storage, db_session: AsyncSession
+    client: AsyncClient, setup_test_data, fake_storage, db_session: AsyncSession
 ):
     """Valid rows become products plus inventory with no location and no batch."""
+    auth_headers, warehouse_guid = setup_test_data
     upload = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     job_guid = upload.json()["job_guid"]
@@ -210,12 +228,14 @@ async def test_commit_writes_products_and_unlocated_inventory(
 
 @pytest.mark.asyncio
 async def test_second_import_updates_existing_products(
-    client: AsyncClient, auth_headers, fake_storage, db_session: AsyncSession
+    client: AsyncClient, setup_test_data, fake_storage, db_session: AsyncSession
 ):
     """A SKU that already exists is a warning, not an error — commit upserts it."""
+    auth_headers, warehouse_guid = setup_test_data
     first = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     first_guid = first.json()["job_guid"]
@@ -232,6 +252,7 @@ WID-1,Widget One Renamed,,tools,20.00,9,25
     second = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory2.csv", updated_csv, "text/csv")},
     )
     second_guid = second.json()["job_guid"]
@@ -264,9 +285,10 @@ WID-1,Widget One Renamed,,tools,20.00,9,25
 
 @pytest.mark.asyncio
 async def test_xlsx_upload_validate_and_commit(
-    client: AsyncClient, auth_headers, fake_storage, db_session: AsyncSession
+    client: AsyncClient, setup_test_data, fake_storage, db_session: AsyncSession
 ):
     """The .xlsx path streams via openpyxl read-only mode."""
+    auth_headers, warehouse_guid = setup_test_data
     content = _xlsx_bytes(
         [
             ["SKU Code", "Product Name", "Cost", "Qty"],
@@ -279,6 +301,7 @@ async def test_xlsx_upload_validate_and_commit(
     upload = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={
             "file": (
                 "inventory.xlsx",
@@ -318,10 +341,12 @@ async def test_xlsx_upload_validate_and_commit(
 
 
 @pytest.mark.asyncio
-async def test_commit_requires_confirmed_mapping(client: AsyncClient, auth_headers, fake_storage):
+async def test_commit_requires_confirmed_mapping(client: AsyncClient, setup_test_data, fake_storage):
+    auth_headers, warehouse_guid = setup_test_data
     upload = await client.post(
         "/api/nwms/data-import-jobs/upload",
         headers=auth_headers,
+        data={"warehouse_guid": warehouse_guid},
         files={"file": ("inventory.csv", CSV_CONTENT, "text/csv")},
     )
     job_guid = upload.json()["job_guid"]
@@ -330,4 +355,5 @@ async def test_commit_requires_confirmed_mapping(client: AsyncClient, auth_heade
         f"/api/nwms/data-import-jobs/{job_guid}/commit", headers=auth_headers
     )
     assert response.status_code == 409
+    assert "validate" in response.json()["detail"]
     assert "validate" in response.json()["detail"]
