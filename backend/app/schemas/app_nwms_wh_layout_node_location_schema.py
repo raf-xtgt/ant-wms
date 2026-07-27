@@ -28,6 +28,8 @@ class WhLayoutNodeLocationResponse(WhLayoutNodeLocationBase):
     qr_code_token: str
     node_running_number: str | None = None
     running_number: str | None = None
+    node_type: str
+    display_label: str
     status: str
     created_date: datetime
 

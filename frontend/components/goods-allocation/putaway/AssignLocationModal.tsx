@@ -183,7 +183,7 @@ export function AssignLocationModal({ task, onClose, onAssigned }: AssignLocatio
             <SelectContent>
               {locations.map((location) => (
                 <SelectItem key={location.guid} value={location.guid}>
-                  {location.location_code}
+                  {location.display_label}
                 </SelectItem>
               ))}
             </SelectContent>

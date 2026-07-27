@@ -27,6 +27,8 @@ export interface WhLayoutNodeLocationResponse {
   qr_code_token: string;
   node_running_number: string | null;
   running_number: string | null;
+  node_type: string;
+  display_label: string;
   status: string;
   created_date: string;
 }

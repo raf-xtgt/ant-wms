@@ -20,14 +20,44 @@ class WhLayoutNodeLocationService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    def _apply_display_fields(
+        self, location: WhLayoutNodeLocation, node_type: str
+    ) -> WhLayoutNodeLocation:
+        """Attaches the node type and its verbose label to a location.
+
+        Both are transient attributes read by the response schema's
+        from_attributes — the same pattern as PutawayTask.source_label. The
+        label mirrors the field layout location_code is built from in
+        app_nwms_wh_layout_node_service.
+        """
+        type_label = node_type.replace("_", " ").replace("-", " ").title()
+        location.node_type = node_type
+        location.display_label = (
+            f"Row {location.row_code} - Aisle {location.aisle_code} - "
+            f"Shelf {location.shelf_number:02d} - {type_label} {location.node_running_number} - "
+            f"Slot {location.running_number} | {location.location_code}"
+        )
+        return location
+
+    async def _node_type_for(self, layout_node_guid: uuid.UUID) -> str:
+        result = await self.db.execute(
+            select(WhLayoutNode.type).where(WhLayoutNode.guid == layout_node_guid)
+        )
+        return result.scalar_one()
+
     async def get_by_guid(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> WhLayoutNodeLocation | None:
         result = await self.db.execute(
-            select(WhLayoutNodeLocation).where(
+            select(WhLayoutNodeLocation, WhLayoutNode.type)
+            .join(WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid)
+            .where(
                 WhLayoutNodeLocation.guid == guid,
                 WhLayoutNodeLocation.tenant_guid == tenant_guid,
             )
         )
-        return result.scalar_one_or_none()
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return self._apply_display_fields(row[0], row[1])
 
     async def list_locations(
         self,
@@ -40,7 +70,14 @@ class WhLayoutNodeLocationService:
         skip: int = 0,
         limit: int = 100,
     ) -> tuple[list[WhLayoutNodeLocation], int]:
-        query = select(WhLayoutNodeLocation).where(WhLayoutNodeLocation.tenant_guid == tenant_guid)
+        # The node join is unconditional here because every response carries the
+        # node's type. layout_node_guid is a non-null FK, so the inner join can
+        # never drop a location. count_query still joins only when filtering.
+        query = (
+            select(WhLayoutNodeLocation, WhLayoutNode.type)
+            .join(WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid)
+            .where(WhLayoutNodeLocation.tenant_guid == tenant_guid)
+        )
         count_query = select(func.count(WhLayoutNodeLocation.guid)).where(
             WhLayoutNodeLocation.tenant_guid == tenant_guid
         )
@@ -50,7 +87,6 @@ class WhLayoutNodeLocationService:
             count_query = count_query.where(WhLayoutNodeLocation.layout_node_guid == layout_node_guid)
 
         if warehouse_guid or floor_guid:
-            query = query.join(WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid)
             count_query = count_query.join(
                 WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid
             )
@@ -75,7 +111,13 @@ class WhLayoutNodeLocationService:
         result = await self.db.execute(
             query.order_by(WhLayoutNodeLocation.created_date).offset(skip).limit(limit)
         )
-        return list(result.scalars()), total
+
+        locations = [
+            self._apply_display_fields(location, node_type)
+            for location, node_type in result.all()
+        ]
+
+        return locations, total
 
     async def create(self, payload: WhLayoutNodeLocationCreate, tenant_guid: uuid.UUID) -> WhLayoutNodeLocation:
         location = WhLayoutNodeLocation(
@@ -98,7 +140,9 @@ class WhLayoutNodeLocationService:
                 f"Location code '{payload.location_code}' or QR token already exists"
             ) from exc
         await self.db.refresh(location)
-        return location
+        return self._apply_display_fields(
+            location, await self._node_type_for(location.layout_node_guid)
+        )
 
     async def update(
         self, guid: uuid.UUID, tenant_guid: uuid.UUID, payload: WhLayoutNodeLocationUpdate
@@ -113,7 +157,8 @@ class WhLayoutNodeLocationService:
 
         await self.db.commit()
         await self.db.refresh(location)
-        return location
+        # Rebuilt after the refresh: an updated location_code changes the label.
+        return self._apply_display_fields(location, location.node_type)
 
     async def delete(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> bool:
         location = await self.get_by_guid(guid, tenant_guid)
