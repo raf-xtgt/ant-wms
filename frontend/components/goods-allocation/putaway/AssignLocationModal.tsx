@@ -110,11 +110,12 @@ export function AssignLocationModal({ task, onClose, onAssigned }: AssignLocatio
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[85vh] flex flex-col">
         <DialogHeader>
           <DialogTitle>Assign Location</DialogTitle>
         </DialogHeader>
 
+        <div className="flex-1 overflow-y-auto space-y-4">
         <p className="text-sm text-muted-foreground">Quantity to place: {task.quantity}</p>
 
         <div className="space-y-1.5">
@@ -200,6 +201,7 @@ export function AssignLocationModal({ task, onClose, onAssigned }: AssignLocatio
             {error}
           </div>
         )}
+        </div>
 
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>
