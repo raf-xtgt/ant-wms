@@ -3,12 +3,15 @@
 import { useState } from "react"
 import { cn } from "@/lib/utils"
 import { InventoryTab } from "@/components/goods-allocation/inventory/InventoryTab"
+import { GrnTab } from "@/components/goods-allocation/grn/GrnTab"
 import { PutawayTab } from "@/components/goods-allocation/putaway/PutawayTab"
 
-type GoodsAllocationTab = "inventory" | "putaway"
+type GoodsAllocationTab = "inventory" | "grn" | "putaway"
 
+// Workflow order: both GRN and Putaway depend on products already existing.
 const TABS: { id: GoodsAllocationTab; label: string }[] = [
   { id: "inventory", label: "Inventory" },
+  { id: "grn", label: "GRN" },
   { id: "putaway", label: "Putaway" },
 ]
 
@@ -41,7 +44,9 @@ export function GoodsAllocationTabs() {
       </div>
 
       <div className="flex flex-1 flex-col overflow-hidden">
-        {activeTab === "inventory" ? <InventoryTab /> : <PutawayTab />}
+        {activeTab === "inventory" && <InventoryTab />}
+        {activeTab === "grn" && <GrnTab />}
+        {activeTab === "putaway" && <PutawayTab />}
       </div>
     </>
   )

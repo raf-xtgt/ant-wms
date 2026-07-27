@@ -5,6 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_grn_item_model import GrnItem
 from app.models.app_nwms_grn_model import Grn
+from app.models.app_nwms_product_model import Product
+from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
 from app.schemas.app_nwms_grn_item_schema import GrnItemCreate, GrnItemUpdate
 
 
@@ -29,7 +31,20 @@ class GrnItemService:
     async def list_items(
         self, tenant_guid: uuid.UUID, grn_guid: uuid.UUID | None = None, skip: int = 0, limit: int = 100
     ) -> tuple[list[GrnItem], int]:
-        query = select(GrnItem).where(GrnItem.tenant_guid == tenant_guid)
+        """Lists line items with their product and location display fields resolved.
+
+        The table shows SKU, product name and location code; joining them here keeps
+        the detail panel to one request per page instead of one per row.
+        """
+        query = (
+            select(GrnItem, Product.sku, Product.name, WhLayoutNodeLocation.location_code)
+            .join(Product, GrnItem.product_guid == Product.guid)
+            .outerjoin(
+                WhLayoutNodeLocation,
+                GrnItem.target_location_guid == WhLayoutNodeLocation.guid,
+            )
+            .where(GrnItem.tenant_guid == tenant_guid)
+        )
         count_query = select(func.count(GrnItem.guid)).where(GrnItem.tenant_guid == tenant_guid)
 
         if grn_guid:
@@ -42,7 +57,14 @@ class GrnItemService:
         result = await self.db.execute(
             query.order_by(GrnItem.created_date).offset(skip).limit(limit)
         )
-        return list(result.scalars()), total
+
+        items: list[GrnItem] = []
+        for item, sku, name, location_code in result.all():
+            item.product_sku = sku
+            item.product_name = name
+            item.location_code = location_code
+            items.append(item)
+        return items, total
 
     async def _get_draft_grn(self, grn_guid: uuid.UUID, tenant_guid: uuid.UUID) -> Grn:
         """Return the parent GRN, refusing anything that is no longer a Draft.

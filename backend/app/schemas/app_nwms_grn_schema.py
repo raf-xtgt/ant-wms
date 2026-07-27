@@ -26,5 +26,8 @@ class GrnResponse(BaseModel):
     status: str
     doc_status: str
     created_date: datetime
+    # Resolved by the service rather than mapped on the model — the list view needs
+    # a line count without the client fetching every GRN's items.
+    item_count: int = 0
 
     model_config = {"from_attributes": True}

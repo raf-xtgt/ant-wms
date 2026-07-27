@@ -4,6 +4,7 @@ import type {
   GrnItemCreate,
   GrnItemUpdate,
   GrnItemResponse,
+  GrnItemListResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/grn-items`;
@@ -15,7 +16,7 @@ export const grnItemService = {
     if (params?.skip !== undefined) q.set("skip", String(params.skip));
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();
-    return apiFetch<GrnItemResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
+    return apiFetch<GrnItemListResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
   },
 
   get(guid: string) {

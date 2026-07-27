@@ -31,12 +31,23 @@ async def list_grns(
     db: DbDep,
     tenant_guid: TenantDep,
     status_filter: str | None = Query(default=None, alias="status"),
+    doc_status: str | None = Query(default=None, pattern="^(DRAFT|FINAL)$"),
+    warehouse_guid: uuid.UUID | None = Query(default=None),
+    search: str | None = Query(default=None, description="Case-insensitive match on GRN number"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
 ):
     """Lists GRNs for the current tenant."""
     service = GrnService(db)
-    grns, _ = await service.list_grns(tenant_guid, status=status_filter, skip=skip, limit=limit)
+    grns, _ = await service.list_grns(
+        tenant_guid,
+        status=status_filter,
+        doc_status=doc_status,
+        warehouse_guid=warehouse_guid,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
     return grns
 
 

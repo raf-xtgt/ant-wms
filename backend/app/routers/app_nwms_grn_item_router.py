@@ -3,7 +3,12 @@ import uuid
 from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import DbDep, TenantDep
-from app.schemas.app_nwms_grn_item_schema import GrnItemCreate, GrnItemUpdate, GrnItemResponse
+from app.schemas.app_nwms_grn_item_schema import (
+    GrnItemCreate,
+    GrnItemUpdate,
+    GrnItemResponse,
+    GrnItemListResponse,
+)
 from app.services.app_nwms_grn_item_service import (
     GrnItemService,
     MissingWarehouseError,
@@ -24,7 +29,7 @@ async def create_grn_item(payload: GrnItemCreate, db: DbDep, tenant_guid: Tenant
     return item
 
 
-@router.get("", response_model=list[GrnItemResponse])
+@router.get("", response_model=list[GrnItemListResponse])
 async def list_grn_items(
     db: DbDep,
     tenant_guid: TenantDep,

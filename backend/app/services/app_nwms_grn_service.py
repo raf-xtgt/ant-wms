@@ -57,17 +57,54 @@ class GrnService:
         result = await self.db.execute(
             select(Grn).where(Grn.guid == guid, Grn.tenant_guid == tenant_guid)
         )
-        return result.scalar_one_or_none()
+        grn = result.scalar_one_or_none()
+        if grn is not None:
+            await self._apply_item_counts([grn])
+        return grn
+
+    async def _item_counts(self, grn_guids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """Returns {grn_guid: line item count} in one query, for the list view's Items column."""
+        if not grn_guids:
+            return {}
+        result = await self.db.execute(
+            select(GrnItem.grn_guid, func.count(GrnItem.guid))
+            .where(GrnItem.grn_guid.in_(grn_guids))
+            .group_by(GrnItem.grn_guid)
+        )
+        return {row[0]: int(row[1]) for row in result.all()}
+
+    async def _apply_item_counts(self, grns: list[Grn]) -> list[Grn]:
+        counts = await self._item_counts([grn.guid for grn in grns])
+        for grn in grns:
+            grn.item_count = counts.get(grn.guid, 0)
+        return grns
 
     async def list_grns(
-        self, tenant_guid: uuid.UUID, status: str | None = None, skip: int = 0, limit: int = 100
+        self,
+        tenant_guid: uuid.UUID,
+        status: str | None = None,
+        doc_status: str | None = None,
+        warehouse_guid: uuid.UUID | None = None,
+        search: str | None = None,
+        skip: int = 0,
+        limit: int = 100,
     ) -> tuple[list[Grn], int]:
         query = select(Grn).where(Grn.tenant_guid == tenant_guid)
         count_query = select(func.count(Grn.guid)).where(Grn.tenant_guid == tenant_guid)
 
+        filters = []
         if status:
-            query = query.where(Grn.status == status)
-            count_query = count_query.where(Grn.status == status)
+            filters.append(Grn.status == status)
+        if doc_status:
+            filters.append(Grn.doc_status == doc_status)
+        if warehouse_guid:
+            filters.append(Grn.warehouse_guid == warehouse_guid)
+        if search and search.strip():
+            filters.append(Grn.grn_number.ilike(f"%{search.strip()}%"))
+
+        for condition in filters:
+            query = query.where(condition)
+            count_query = count_query.where(condition)
 
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()
@@ -75,7 +112,9 @@ class GrnService:
         result = await self.db.execute(
             query.order_by(Grn.created_date.desc()).offset(skip).limit(limit)
         )
-        return list(result.scalars()), total
+        grns = list(result.scalars())
+        await self._apply_item_counts(grns)
+        return grns, total
 
     async def create(self, payload: GrnCreate, tenant_guid: uuid.UUID) -> Grn:
         grn_number = await self._next_grn_number(tenant_guid)
@@ -182,6 +221,7 @@ class GrnService:
 
         await self.db.commit()
         await self.db.refresh(grn)
+        await self._apply_item_counts([grn])
         return grn
 
     async def update(self, guid: uuid.UUID, tenant_guid: uuid.UUID, payload: GrnUpdate) -> Grn | None:
@@ -206,6 +246,7 @@ class GrnService:
 
         await self.db.commit()
         await self.db.refresh(grn)
+        await self._apply_item_counts([grn])
         return grn
 
     async def delete(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> bool:

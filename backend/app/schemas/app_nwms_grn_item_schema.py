@@ -18,6 +18,11 @@ class GrnItemCreate(GrnItemBase):
 
 
 class GrnItemUpdate(BaseModel):
+    # product_guid is deliberately absent — a line's product is fixed once created;
+    # changing it would silently retarget any downstream row that references it.
+    quantity_received: int | None = Field(default=None, gt=0)
+    batch_number: str | None = Field(default=None, max_length=100)
+    expiration_date: datetime | None = None
     quantity_stored: int | None = Field(default=None, ge=0)
     target_location_guid: uuid.UUID | None = None
     ai_confidence: float | None = Field(default=None, ge=0, le=100)
@@ -37,3 +42,15 @@ class GrnItemResponse(GrnItemBase):
     created_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class GrnItemListResponse(GrnItemResponse):
+    """List rows carry the joined display fields the detail table renders.
+
+    Kept separate from GrnItemResponse so create/update/get stay a plain echo of
+    the row, the way every other resource in the app behaves.
+    """
+
+    product_sku: str
+    product_name: str
+    location_code: str | None = None

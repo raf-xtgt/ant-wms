@@ -337,3 +337,148 @@ async def test_grn_items_list_filters_by_grn_and_paginates(client: AsyncClient, 
         headers=context["headers"],
     )
     assert len(paged.json()) == 1
+
+
+@pytest.mark.asyncio
+async def test_list_filters_by_search_doc_status_and_warehouse(client: AsyncClient, context):
+    """The GRN tab's three toolbar filters each narrow the list server-side."""
+    other_warehouse = await client.post(
+        "/api/nwms/warehouses",
+        headers=context["headers"],
+        json={"name": "Second WH", "address": "3 Depot Way"},
+    )
+    first = await _create_grn(client, context)  # GRN-10000, stays DRAFT
+    second = await _create_grn(client, context)  # GRN-10001, becomes FINAL
+    third = await client.post(
+        "/api/nwms/grns",
+        headers=context["headers"],
+        json={"warehouse_guid": other_warehouse.json()["guid"]},
+    )
+    await _add_item(client, context, second["guid"])
+    await client.post(f"/api/nwms/grns/{second['guid']}/finalize", headers=context["headers"])
+
+    async def numbers(query: str) -> set[str]:
+        response = await client.get(f"/api/nwms/grns?{query}", headers=context["headers"])
+        assert response.status_code == 200
+        return {g["grn_number"] for g in response.json()}
+
+    assert await numbers("doc_status=DRAFT") == {"GRN-10000", "GRN-10002"}
+    assert await numbers("doc_status=FINAL") == {"GRN-10001"}
+    assert await numbers(f"warehouse_guid={other_warehouse.json()['guid']}") == {"GRN-10002"}
+    assert await numbers("search=10001") == {"GRN-10001"}
+    # Search is a case-insensitive substring, not an exact match.
+    assert await numbers("search=grn-1000") == {"GRN-10000", "GRN-10001", "GRN-10002"}
+    assert await numbers("search=nothing-matches") == set()
+    # Filters combine rather than replace each other.
+    assert await numbers(f"doc_status=DRAFT&warehouse_guid={context['warehouse_guid']}") == {
+        "GRN-10000"
+    }
+    assert third.status_code == 201
+    assert first["grn_number"] == "GRN-10000"
+
+
+@pytest.mark.asyncio
+async def test_list_and_get_report_line_item_counts(client: AsyncClient, context):
+    """The Items column needs a count without fetching every GRN's items."""
+    empty = await _create_grn(client, context)
+    populated = await _create_grn(client, context)
+    for _ in range(3):
+        await _add_item(client, context, populated["guid"])
+
+    listed = await client.get("/api/nwms/grns", headers=context["headers"])
+    counts = {g["grn_number"]: g["item_count"] for g in listed.json()}
+    assert counts == {empty["grn_number"]: 0, populated["grn_number"]: 3}
+
+    single = await client.get(f"/api/nwms/grns/{populated['guid']}", headers=context["headers"])
+    assert single.json()["item_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_item_list_resolves_product_and_location_display_fields(
+    client: AsyncClient, db_session: AsyncSession, context
+):
+    """Line rows carry SKU, product name and location code for the detail table."""
+    from app.models.app_nwms_wh_floor_model import WhFloor
+    from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+    from app.models.app_nwms_wh_layout_node_model import WhLayoutNode
+
+    floor = WhFloor(
+        tenant_guid=context["tenant_guid"],
+        wh_guid=uuid.UUID(context["warehouse_guid"]),
+        floor_code="GROUND",
+    )
+    db_session.add(floor)
+    await db_session.flush()
+    node = WhLayoutNode(
+        tenant_guid=context["tenant_guid"],
+        warehouse_guid=uuid.UUID(context["warehouse_guid"]),
+        floor_guid=floor.guid,
+        category="storage",
+        type="rack",
+        name="R1",
+        x=0,
+        y=0,
+        w=1,
+        h=1,
+    )
+    db_session.add(node)
+    await db_session.flush()
+    location = WhLayoutNodeLocation(
+        tenant_guid=context["tenant_guid"],
+        layout_node_guid=node.guid,
+        location_code="B-03-02-01",
+        row_code="B",
+        aisle_code="03",
+        shelf_number=2,
+        bin_number=1,
+        qr_code_token="qr-display-1",
+    )
+    db_session.add(location)
+    await db_session.commit()
+
+    grn = await _create_grn(client, context)
+    await _add_item(client, context, grn["guid"], target_location_guid=str(location.guid))
+    await _add_item(client, context, grn["guid"])  # no target location
+
+    response = await client.get(
+        f"/api/nwms/grn-items?grn_guid={grn['guid']}&limit=25", headers=context["headers"]
+    )
+    assert response.status_code == 200
+    rows = response.json()
+    assert len(rows) == 2
+    assert all(r["product_sku"] == "SKU-WIDGET" for r in rows)
+    assert all(r["product_name"] == "Blue Widget" for r in rows)
+    # The outer join must keep the un-located row, with a null code.
+    assert sorted(r["location_code"] or "" for r in rows) == ["", "B-03-02-01"]
+
+
+@pytest.mark.asyncio
+async def test_draft_line_item_edit_covers_quantity_batch_and_expiry(
+    client: AsyncClient, context
+):
+    """The shared Add/Edit form edits these three, so PATCH has to accept them."""
+    grn = await _create_grn(client, context)
+    item = await _add_item(client, context, grn["guid"], batch_number="B-OLD")
+
+    response = await client.patch(
+        f"/api/nwms/grn-items/{item.json()['guid']}",
+        headers=context["headers"],
+        json={
+            "quantity_received": 99,
+            "batch_number": "B-NEW",
+            "expiration_date": "2028-03-01T00:00:00",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["quantity_received"] == 99
+    assert body["batch_number"] == "B-NEW"
+    assert body["expiration_date"].startswith("2028-03-01")
+
+    # The check constraint still holds — a non-positive quantity is rejected.
+    rejected = await client.patch(
+        f"/api/nwms/grn-items/{item.json()['guid']}",
+        headers=context["headers"],
+        json={"quantity_received": 0},
+    )
+    assert rejected.status_code == 422

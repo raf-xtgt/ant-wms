@@ -1,3 +1,5 @@
+export type GrnDocStatus = "DRAFT" | "FINAL";
+
 export interface GrnCreate {
   // No grn_number — the backend assigns it ("GRN-10000" upwards, per tenant).
   warehouse_guid: string;
@@ -17,6 +19,7 @@ export interface GrnResponse {
   uploaded_by: string | null;
   warehouse_guid: string | null;
   status: string;
-  doc_status: "DRAFT" | "FINAL";
+  doc_status: GrnDocStatus;
   created_date: string;
+  item_count: number;
 }
