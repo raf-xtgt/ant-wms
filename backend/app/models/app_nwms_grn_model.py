@@ -23,6 +23,7 @@ class Grn(Base):
         ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE")
     )
     status: Mapped[str] = mapped_column(String(50), default="uploaded", nullable=False)
+    doc_status: Mapped[str] = mapped_column(String(50), default="DRAFT", nullable=False)
     created_date: Mapped[datetime] = mapped_column(
         DateTime(), server_default=func.now()
     )

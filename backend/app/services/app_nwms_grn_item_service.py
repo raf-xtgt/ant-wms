@@ -5,13 +5,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_grn_item_model import GrnItem
 from app.models.app_nwms_grn_model import Grn
-from app.models.app_nwms_inventory_batch_model import InventoryBatch
-from app.models.app_nwms_inventory_model import Inventory
-from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.schemas.app_nwms_grn_item_schema import GrnItemCreate, GrnItemUpdate
 
 
 class MissingWarehouseError(Exception):
+    pass
+
+
+class GrnNotDraftError(Exception):
     pass
 
 
@@ -43,41 +44,31 @@ class GrnItemService:
         )
         return list(result.scalars()), total
 
-    async def create(self, payload: GrnItemCreate, tenant_guid: uuid.UUID) -> GrnItem:
-        """Receives a GRN line item, and mirrors the inventory-upload pattern:
+    async def _get_draft_grn(self, grn_guid: uuid.UUID, tenant_guid: uuid.UUID) -> Grn:
+        """Return the parent GRN, refusing anything that is no longer a Draft.
 
-        every received quantity becomes an unlocated `Inventory` row plus a
-        `PutawayTask` so it surfaces on the Putaway tab, not just in the GRN.
+        Line items are only editable while the document is open; once finalized
+        its stock and putaway rows exist and editing lines would desync them.
         """
         grn_result = await self.db.execute(
-            select(Grn).where(Grn.guid == payload.grn_guid, Grn.tenant_guid == tenant_guid)
+            select(Grn).where(Grn.guid == grn_guid, Grn.tenant_guid == tenant_guid)
         )
         grn = grn_result.scalar_one_or_none()
         if grn is None or grn.warehouse_guid is None:
             raise MissingWarehouseError("GRN has no warehouse set, cannot receive items against it.")
-
-        batch_guid: uuid.UUID | None = None
-        if payload.batch_number:
-            # batch_number is unique per tenant (idx_batch_number_tenant), not per
-            # product — reuse an existing batch rather than risk a duplicate-key
-            # error on insert.
-            batch_result = await self.db.execute(
-                select(InventoryBatch).where(
-                    InventoryBatch.tenant_guid == tenant_guid,
-                    InventoryBatch.batch_number == payload.batch_number,
-                )
+        if grn.doc_status != "DRAFT":
+            raise GrnNotDraftError(
+                f"GRN '{grn.grn_number}' is {grn.doc_status}, its line items can no longer be changed"
             )
-            batch = batch_result.scalar_one_or_none()
-            if batch is None:
-                batch = InventoryBatch(
-                    tenant_guid=tenant_guid,
-                    product_guid=payload.product_guid,
-                    batch_number=payload.batch_number,
-                    expiration_date=payload.expiration_date,
-                )
-                self.db.add(batch)
-                await self.db.flush()
-            batch_guid = batch.guid
+        return grn
+
+    async def create(self, payload: GrnItemCreate, tenant_guid: uuid.UUID) -> GrnItem:
+        """Records a GRN line item against an open (Draft) GRN.
+
+        No inventory or putaway rows are created here — those are generated in one
+        shot by `GrnService.create_downstream_records()` when the GRN is finalized.
+        """
+        await self._get_draft_grn(payload.grn_guid, tenant_guid)
 
         item = GrnItem(
             tenant_guid=tenant_guid,
@@ -92,37 +83,6 @@ class GrnItemService:
             ai_allocation_rationale=payload.ai_allocation_rationale,
         )
         self.db.add(item)
-        await self.db.flush()
-
-        inventory = Inventory(
-            tenant_guid=tenant_guid,
-            product_guid=payload.product_guid,
-            batch_guid=batch_guid,
-            layout_node_location_guid=None,
-            quantity_on_hand=payload.quantity_received,
-        )
-        self.db.add(inventory)
-        await self.db.flush()
-
-        # A target_location_guid provided at receipt time means the location is
-        # already known — skip the unallocated state instead of manufacturing an
-        # extra assign-location step for something already decided.
-        already_targeted = payload.target_location_guid is not None
-        self.db.add(
-            PutawayTask(
-                tenant_guid=tenant_guid,
-                warehouse_guid=grn.warehouse_guid,
-                product_guid=payload.product_guid,
-                batch_guid=batch_guid,
-                source="grn_item",
-                source_guid=item.guid,
-                quantity=payload.quantity_received,
-                inventory_guid=inventory.guid,
-                suggested_location_guid=payload.target_location_guid,
-                status="allocated" if already_targeted else "pending",
-            )
-        )
-
         await self.db.commit()
         await self.db.refresh(item)
         return item
@@ -131,6 +91,7 @@ class GrnItemService:
         item = await self.get_by_guid(guid, tenant_guid)
         if item is None:
             return None
+        await self._get_draft_grn(item.grn_guid, tenant_guid)
 
         update_data = payload.model_dump(exclude_unset=True)
         for field, value in update_data.items():
@@ -144,6 +105,7 @@ class GrnItemService:
         item = await self.get_by_guid(guid, tenant_guid)
         if item is None:
             return False
+        await self._get_draft_grn(item.grn_guid, tenant_guid)
         await self.db.delete(item)
         await self.db.commit()
         return True

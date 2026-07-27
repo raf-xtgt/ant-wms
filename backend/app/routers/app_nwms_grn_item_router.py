@@ -4,7 +4,11 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import DbDep, TenantDep
 from app.schemas.app_nwms_grn_item_schema import GrnItemCreate, GrnItemUpdate, GrnItemResponse
-from app.services.app_nwms_grn_item_service import GrnItemService, MissingWarehouseError
+from app.services.app_nwms_grn_item_service import (
+    GrnItemService,
+    MissingWarehouseError,
+    GrnNotDraftError,
+)
 
 router = APIRouter(prefix="/grn-items", tags=["grn-items"])
 
@@ -15,7 +19,7 @@ async def create_grn_item(payload: GrnItemCreate, db: DbDep, tenant_guid: Tenant
     service = GrnItemService(db)
     try:
         item = await service.create(payload, tenant_guid)
-    except MissingWarehouseError as e:
+    except (MissingWarehouseError, GrnNotDraftError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     return item
 
@@ -48,7 +52,10 @@ async def get_grn_item(item_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
 async def update_grn_item(item_guid: uuid.UUID, payload: GrnItemUpdate, db: DbDep, tenant_guid: TenantDep):
     """Updates a GRN item's mutable fields."""
     service = GrnItemService(db)
-    item = await service.update(item_guid, tenant_guid, payload)
+    try:
+        item = await service.update(item_guid, tenant_guid, payload)
+    except (MissingWarehouseError, GrnNotDraftError) as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN item not found")
     return item
@@ -58,6 +65,9 @@ async def update_grn_item(item_guid: uuid.UUID, payload: GrnItemUpdate, db: DbDe
 async def delete_grn_item(item_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     """Deletes a GRN item."""
     service = GrnItemService(db)
-    deleted = await service.delete(item_guid, tenant_guid)
+    try:
+        deleted = await service.delete(item_guid, tenant_guid)
+    except (MissingWarehouseError, GrnNotDraftError) as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN item not found")

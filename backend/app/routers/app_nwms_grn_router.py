@@ -4,7 +4,13 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import DbDep, TenantDep
 from app.schemas.app_nwms_grn_schema import GrnCreate, GrnUpdate, GrnResponse
-from app.services.app_nwms_grn_service import GrnService, DuplicateGrnError
+from app.services.app_nwms_grn_service import (
+    GrnService,
+    DuplicateGrnError,
+    GrnAlreadyFinalizedError,
+    GrnFinalizedError,
+    GrnWarehouseLockedError,
+)
 
 router = APIRouter(prefix="/grns", tags=["goods-received-notes"])
 
@@ -44,11 +50,27 @@ async def get_grn(grn_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     return grn
 
 
+@router.post("/{grn_guid}/finalize", response_model=GrnResponse)
+async def finalize_grn(grn_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
+    """Finalizes a Draft GRN, generating its inventory and putaway tasks."""
+    service = GrnService(db)
+    try:
+        grn = await service.finalize(grn_guid, tenant_guid)
+    except GrnAlreadyFinalizedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    if grn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN not found")
+    return grn
+
+
 @router.patch("/{grn_guid}", response_model=GrnResponse)
 async def update_grn(grn_guid: uuid.UUID, payload: GrnUpdate, db: DbDep, tenant_guid: TenantDep):
     """Updates a GRN's status."""
     service = GrnService(db)
-    grn = await service.update(grn_guid, tenant_guid, payload)
+    try:
+        grn = await service.update(grn_guid, tenant_guid, payload)
+    except (GrnFinalizedError, GrnWarehouseLockedError) as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if grn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN not found")
     return grn
@@ -58,6 +80,9 @@ async def update_grn(grn_guid: uuid.UUID, payload: GrnUpdate, db: DbDep, tenant_
 async def delete_grn(grn_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     """Deletes a GRN."""
     service = GrnService(db)
-    deleted = await service.delete(grn_guid, tenant_guid)
+    try:
+        deleted = await service.delete(grn_guid, tenant_guid)
+    except GrnFinalizedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN not found")

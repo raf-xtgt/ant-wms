@@ -30,6 +30,12 @@ export const grnService = {
     return apiFetch<GrnResponse>(`${BASE}/${guid}`, { method: "PATCH", body: payload });
   },
 
+  // Moves the GRN from DRAFT to FINAL, generating its inventory and putaway
+  // tasks. Throws on 409 if it was already finalized.
+  finalize(guid: string) {
+    return apiFetch<GrnResponse>(`${BASE}/${guid}/finalize`, { method: "POST" });
+  },
+
   delete(guid: string) {
     return apiFetch<null>(`${BASE}/${guid}`, { method: "DELETE" });
   },
