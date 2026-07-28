@@ -15,6 +15,9 @@ class Order(Base):
     tenant_guid: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("app_nwms_tenant.guid", ondelete="CASCADE"), nullable=False
     )
+    warehouse_guid: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE"), nullable=False
+    )
     order_number: Mapped[str] = mapped_column(String(100), nullable=False)
     channel: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)

@@ -23,6 +23,9 @@ class PickingRoute(Base):
         ForeignKey("app_nwms_user.guid", ondelete="SET NULL")
     )
     status: Mapped[str] = mapped_column(String(50), default="generated", nullable=False)
+    generation_method: Mapped[str] = mapped_column(
+        String(50), default="deterministic", nullable=False
+    )
     optimized_path_json: Mapped[dict | None] = mapped_column(JSONB)
     created_date: Mapped[datetime] = mapped_column(
         DateTime(), server_default=func.now()

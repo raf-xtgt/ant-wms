@@ -1,17 +1,18 @@
 export interface OrderCreate {
-  order_number: string;
+  warehouse_guid: string;
   channel?: string | null;
   order_date?: string | null;
 }
 
 export interface OrderUpdate {
   channel?: string | null;
-  status?: "pending" | "processing" | "picked" | "shipped" | "cancelled";
+  status?: "pending" | "picking" | "packed" | "shipped" | "cancelled";
 }
 
 export interface OrderResponse {
   guid: string;
   tenant_guid: string;
+  warehouse_guid: string;
   order_number: string;
   channel: string | null;
   status: string;

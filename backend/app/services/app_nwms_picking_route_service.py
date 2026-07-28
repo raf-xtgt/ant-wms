@@ -41,6 +41,7 @@ class PickingRouteService:
             order_guid=payload.order_guid,
             assigned_user_guid=payload.assigned_user_guid,
             status="generated",
+            generation_method=payload.generation_method,
             optimized_path_json=payload.optimized_path_json,
         )
         self.db.add(route)

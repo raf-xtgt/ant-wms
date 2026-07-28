@@ -1,11 +1,14 @@
 import uuid
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, BigInteger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_order_model import Order
 from app.schemas.app_nwms_order_schema import OrderCreate, OrderUpdate
+
+
+ORDER_NUMBER_START = 10000
 
 
 class DuplicateOrderError(Exception):
@@ -15,6 +18,19 @@ class DuplicateOrderError(Exception):
 class OrderService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def _next_order_number(self, tenant_guid: uuid.UUID) -> str:
+        """Return the next order_number for this tenant ("10000" upwards, no prefix)."""
+        result = await self.db.execute(
+            select(func.max(func.cast(Order.order_number, BigInteger))).where(
+                Order.tenant_guid == tenant_guid,
+                Order.order_number.isnot(None),
+            )
+        )
+        current_max = result.scalar_one_or_none()
+        if current_max is None:
+            current_max = ORDER_NUMBER_START - 1
+        return str(current_max + 1)
 
     async def get_by_guid(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> Order | None:
         result = await self.db.execute(
@@ -41,9 +57,11 @@ class OrderService:
         return list(result.scalars()), total
 
     async def create(self, payload: OrderCreate, tenant_guid: uuid.UUID) -> Order:
+        order_number = await self._next_order_number(tenant_guid)
         order = Order(
             tenant_guid=tenant_guid,
-            order_number=payload.order_number,
+            warehouse_guid=payload.warehouse_guid,
+            order_number=order_number,
             channel=payload.channel,
             status="pending",
         )
@@ -56,7 +74,7 @@ class OrderService:
         except IntegrityError as exc:
             await self.db.rollback()
             raise DuplicateOrderError(
-                f"Order number '{payload.order_number}' already exists for this tenant"
+                f"Order number '{order_number}' already exists for this tenant"
             ) from exc
         await self.db.refresh(order)
         return order
