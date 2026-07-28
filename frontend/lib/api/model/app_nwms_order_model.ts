@@ -19,3 +19,23 @@ export interface OrderResponse {
   order_date: string;
   created_date: string;
 }
+
+export interface GeneratePickingRouteRequest {
+  /** "agentic" is accepted by the schema but rejected by the backend with a 501 —
+   *  no optimization agent is deployed yet. */
+  generation_method?: "deterministic" | "agentic";
+}
+
+export interface OrderDiscrepancyItem {
+  product_guid: string;
+  product_sku: string;
+  product_name: string;
+  quantity_requested: number;
+  quantity_picked: number;
+  delta: number;
+}
+
+export interface OrderDiscrepancyReportResponse {
+  has_shortages: boolean;
+  items: OrderDiscrepancyItem[];
+}

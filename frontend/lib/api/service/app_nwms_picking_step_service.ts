@@ -4,6 +4,8 @@ import type {
   PickingStepCreate,
   PickingStepUpdate,
   PickingStepResponse,
+  PickingStepMarkPickedRequest,
+  PickingStepMarkPickedResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/picking-steps`;
@@ -32,5 +34,12 @@ export const pickingStepService = {
 
   delete(guid: string) {
     return apiFetch<null>(`${BASE}/${guid}`, { method: "DELETE" });
+  },
+
+  markPicked(guid: string, payload: PickingStepMarkPickedRequest) {
+    return apiFetch<PickingStepMarkPickedResponse>(`${BASE}/${guid}/mark-picked`, {
+      method: "POST",
+      body: payload,
+    });
   },
 };

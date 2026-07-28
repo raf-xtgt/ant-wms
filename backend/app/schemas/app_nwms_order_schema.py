@@ -30,3 +30,24 @@ class OrderResponse(OrderBase):
     created_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class GeneratePickingRouteRequest(BaseModel):
+    """'agentic' is accepted by the schema but rejected by the service — the toggle
+    exists in the contract before the agent that would serve it does."""
+
+    generation_method: str = Field(default="deterministic", pattern="^(deterministic|agentic)$")
+
+
+class OrderDiscrepancyItem(BaseModel):
+    product_guid: uuid.UUID
+    product_sku: str
+    product_name: str
+    quantity_requested: int
+    quantity_picked: int
+    delta: int
+
+
+class OrderDiscrepancyReportResponse(BaseModel):
+    has_shortages: bool
+    items: list[OrderDiscrepancyItem]

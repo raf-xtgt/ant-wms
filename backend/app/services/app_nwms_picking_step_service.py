@@ -3,8 +3,14 @@ import uuid
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.app_nwms_order_item_model import OrderItem
+from app.models.app_nwms_picking_route_model import PickingRoute
 from app.models.app_nwms_picking_step_model import PickingStep
 from app.schemas.app_nwms_picking_step_schema import PickingStepCreate, PickingStepUpdate
+
+
+class StepAlreadyCompletedError(Exception):
+    pass
 
 
 class PickingStepService:
@@ -71,3 +77,67 @@ class PickingStepService:
         await self.db.delete(step)
         await self.db.commit()
         return True
+
+    async def mark_picked(
+        self, step_guid: uuid.UUID, tenant_guid: uuid.UUID, quantity_actually_picked: int
+    ) -> PickingStep | None:
+        """Record what the picker actually took, and close the route if that was the last step.
+
+        A short pick is not a distinct status — the gap between quantity_to_pick and
+        quantity_actually_picked is the whole signal, and the discrepancy report reads
+        it back off the order lines.
+        """
+        step = await self.get_by_guid(step_guid, tenant_guid)
+        if step is None:
+            return None
+
+        # Re-picking a closed step would double-write quantity_picked on the order line.
+        if step.status == "completed":
+            raise StepAlreadyCompletedError(
+                f"Picking step {step.step_sequence} is already completed"
+            )
+
+        step.quantity_actually_picked = quantity_actually_picked
+        step.status = "completed"
+
+        route_result = await self.db.execute(
+            select(PickingRoute).where(
+                PickingRoute.guid == step.route_guid,
+                PickingRoute.tenant_guid == tenant_guid,
+            )
+        )
+        route = route_result.scalar_one()
+
+        # Route generation creates exactly one step per order line, so the step's
+        # product identifies its line unambiguously.
+        item_result = await self.db.execute(
+            select(OrderItem).where(
+                OrderItem.order_guid == route.order_guid,
+                OrderItem.product_guid == step.product_guid,
+                OrderItem.tenant_guid == tenant_guid,
+            )
+        )
+        item = item_result.scalars().first()
+        if item is not None:
+            item.quantity_picked = quantity_actually_picked
+
+        await self.db.flush()
+
+        remaining_result = await self.db.execute(
+            select(func.count(PickingStep.guid)).where(
+                PickingStep.route_guid == step.route_guid,
+                PickingStep.tenant_guid == tenant_guid,
+                PickingStep.status != "completed",
+            )
+        )
+        route_completed = remaining_result.scalar_one() == 0
+        if route_completed:
+            route.status = "completed"
+
+        await self.db.commit()
+        await self.db.refresh(step)
+
+        # Transient, like GrnService's item_count — the frontend needs to know whether
+        # to prompt the Discrepancy Report without a second round trip.
+        step.route_completed = route_completed
+        return step

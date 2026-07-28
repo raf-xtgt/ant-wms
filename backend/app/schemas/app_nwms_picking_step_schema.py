@@ -20,6 +20,10 @@ class PickingStepUpdate(BaseModel):
     status: str | None = Field(default=None, pattern="^(pending|in-progress|completed|skipped)$")
 
 
+class PickingStepMarkPickedRequest(BaseModel):
+    quantity_actually_picked: int = Field(..., ge=0)
+
+
 class PickingStepResponse(PickingStepBase):
     guid: uuid.UUID
     tenant_guid: uuid.UUID
@@ -28,3 +32,9 @@ class PickingStepResponse(PickingStepBase):
     created_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class PickingStepMarkPickedResponse(PickingStepResponse):
+    # Resolved by the service rather than mapped on the model — tells the frontend
+    # whether this pick closed the route and the Discrepancy Report should open.
+    route_completed: bool = False

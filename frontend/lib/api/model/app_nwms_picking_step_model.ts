@@ -11,6 +11,10 @@ export interface PickingStepUpdate {
   status?: "pending" | "in-progress" | "completed" | "skipped";
 }
 
+export interface PickingStepMarkPickedRequest {
+  quantity_actually_picked: number;
+}
+
 export interface PickingStepResponse {
   guid: string;
   tenant_guid: string;
@@ -22,4 +26,10 @@ export interface PickingStepResponse {
   quantity_actually_picked: number;
   status: string;
   created_date: string;
+}
+
+export interface PickingStepMarkPickedResponse extends PickingStepResponse {
+  /** True when this pick closed the last open step on the route — the cue to
+   *  prompt the Discrepancy Report. */
+  route_completed: boolean;
 }
