@@ -12,13 +12,25 @@ import type {
 const BASE = `${API_MDA_PREFIX}/orders`;
 
 export const orderService = {
-  list(params?: { status?: string; skip?: number; limit?: number }) {
+  list(params?: {
+    search?: string;
+    status?: string;
+    channel?: string;
+    skip?: number;
+    limit?: number;
+  }) {
     const q = new URLSearchParams();
+    if (params?.search) q.set("search", params.search);
     if (params?.status) q.set("status", params.status);
+    if (params?.channel) q.set("channel", params.channel);
     if (params?.skip !== undefined) q.set("skip", String(params.skip));
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();
     return apiFetch<OrderResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
+  },
+
+  channels() {
+    return apiFetch<string[]>(`${BASE}/channels`);
   },
 
   get(guid: string) {
@@ -44,7 +56,7 @@ export const orderService = {
     });
   },
 
-  discrepancyReport(guid: string) {
+  getDiscrepancyReport(guid: string) {
     return apiFetch<OrderDiscrepancyReportResponse>(`${BASE}/${guid}/discrepancy-report`);
   },
 

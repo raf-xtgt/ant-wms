@@ -40,13 +40,29 @@ async def list_orders(
     db: DbDep,
     tenant_guid: TenantDep,
     status_filter: str | None = Query(default=None, alias="status"),
+    channel: str | None = Query(default=None),
+    search: str | None = Query(default=None),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
 ):
     """Lists orders for the current tenant."""
     service = OrderService(db)
-    orders, _ = await service.list_orders(tenant_guid, status=status_filter, skip=skip, limit=limit)
+    orders, _ = await service.list_orders(
+        tenant_guid,
+        status=status_filter,
+        channel=channel,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
     return orders
+
+
+@router.get("/channels", response_model=list[str])
+async def list_order_channels(db: DbDep, tenant_guid: TenantDep):
+    """Distinct channels in use, for the orders list Channel filter."""
+    service = OrderService(db)
+    return await service.list_channels(tenant_guid)
 
 
 @router.get("/{order_guid}", response_model=OrderResponse)

@@ -74,17 +74,67 @@ class OrderService:
         result = await self.db.execute(
             select(Order).where(Order.guid == guid, Order.tenant_guid == tenant_guid)
         )
-        return result.scalar_one_or_none()
+        order = result.scalar_one_or_none()
+        if order is not None:
+            await self._apply_list_columns([order])
+        return order
+
+    async def _apply_list_columns(self, orders: list[Order]) -> list[Order]:
+        """Resolve the list view's Items and Route columns in two batched queries.
+
+        Transient attributes rather than mapped columns — the same shape GrnService
+        uses for item_count, so the list renders without the client fetching every
+        order's lines and routes one by one.
+        """
+        guids = [order.guid for order in orders]
+        counts: dict[uuid.UUID, int] = {}
+        methods: dict[uuid.UUID, str] = {}
+
+        if guids:
+            count_result = await self.db.execute(
+                select(OrderItem.order_guid, func.count(OrderItem.guid))
+                .where(OrderItem.order_guid.in_(guids))
+                .group_by(OrderItem.order_guid)
+            )
+            counts = {row[0]: int(row[1]) for row in count_result.all()}
+
+            # Oldest first so the newest route overwrites — the column shows the
+            # most recent generation_method per order.
+            route_result = await self.db.execute(
+                select(PickingRoute.order_guid, PickingRoute.generation_method)
+                .where(PickingRoute.order_guid.in_(guids))
+                .order_by(PickingRoute.created_date)
+            )
+            methods = {row[0]: row[1] for row in route_result.all()}
+
+        for order in orders:
+            order.item_count = counts.get(order.guid, 0)
+            order.route_generation_method = methods.get(order.guid)
+        return orders
 
     async def list_orders(
-        self, tenant_guid: uuid.UUID, status: str | None = None, skip: int = 0, limit: int = 100
+        self,
+        tenant_guid: uuid.UUID,
+        status: str | None = None,
+        channel: str | None = None,
+        search: str | None = None,
+        skip: int = 0,
+        limit: int = 100,
     ) -> tuple[list[Order], int]:
         query = select(Order).where(Order.tenant_guid == tenant_guid)
         count_query = select(func.count(Order.guid)).where(Order.tenant_guid == tenant_guid)
 
+        filters = []
         if status:
-            query = query.where(Order.status == status)
-            count_query = count_query.where(Order.status == status)
+            filters.append(Order.status == status)
+        if channel:
+            filters.append(Order.channel == channel)
+        if search and search.strip():
+            filters.append(Order.order_number.ilike(f"%{search.strip()}%"))
+
+        for condition in filters:
+            query = query.where(condition)
+            count_query = count_query.where(condition)
 
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()
@@ -92,7 +142,19 @@ class OrderService:
         result = await self.db.execute(
             query.order_by(Order.created_date.desc()).offset(skip).limit(limit)
         )
-        return list(result.scalars()), total
+        orders = list(result.scalars())
+        await self._apply_list_columns(orders)
+        return orders, total
+
+    async def list_channels(self, tenant_guid: uuid.UUID) -> list[str]:
+        """Distinct non-empty channels, for the list view's Channel filter."""
+        result = await self.db.execute(
+            select(Order.channel)
+            .where(Order.tenant_guid == tenant_guid, Order.channel.isnot(None))
+            .distinct()
+            .order_by(Order.channel)
+        )
+        return [row[0] for row in result.all() if row[0]]
 
     async def create(self, payload: OrderCreate, tenant_guid: uuid.UUID) -> Order:
         order_number = await self._next_order_number(tenant_guid)

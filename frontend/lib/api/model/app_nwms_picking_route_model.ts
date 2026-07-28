@@ -18,7 +18,7 @@ export interface PickingRouteResponse {
   order_guid: string;
   assigned_user_guid: string | null;
   status: string;
-  generation_method: string;
+  generation_method: "deterministic" | "agentic";
   optimized_path_json: Record<string, unknown> | null;
   created_date: string;
 }

@@ -9,6 +9,8 @@ export interface OrderUpdate {
   status?: "pending" | "picking" | "packed" | "shipped" | "cancelled";
 }
 
+export type OrderStatus = "pending" | "picking" | "packed" | "shipped" | "cancelled";
+
 export interface OrderResponse {
   guid: string;
   tenant_guid: string;
@@ -18,6 +20,10 @@ export interface OrderResponse {
   status: string;
   order_date: string;
   created_date: string;
+  /** Line count, resolved server-side for the list view. */
+  item_count: number;
+  /** Most recent picking route's generation_method, or null when none exists yet. */
+  route_generation_method: "deterministic" | "agentic" | null;
 }
 
 export interface GeneratePickingRouteRequest {

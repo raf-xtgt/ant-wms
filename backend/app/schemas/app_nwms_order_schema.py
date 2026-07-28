@@ -28,6 +28,10 @@ class OrderResponse(OrderBase):
     status: str
     order_date: datetime
     created_date: datetime
+    # Resolved by the service rather than mapped on the model — the list view needs
+    # a line count and the current route method without fetching either per row.
+    item_count: int = 0
+    route_generation_method: str | None = None
 
     model_config = {"from_attributes": True}
 

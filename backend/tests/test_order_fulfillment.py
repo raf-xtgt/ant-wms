@@ -137,3 +137,83 @@ async def test_picking_route_generation_method(client: AsyncClient, context):
     )
     assert patched.status_code == 200, patched.text
     assert patched.json()["generation_method"] == "agentic"
+
+
+# --- Orders list view surface (search / channel filters, Items + Route columns) ---
+
+
+@pytest.mark.asyncio
+async def test_list_filters_by_search_and_channel(client: AsyncClient, context):
+    async def make(channel: str) -> str:
+        r = await client.post(
+            "/api/nwms/orders",
+            headers=context["headers"],
+            json={"warehouse_guid": context["warehouse_guid"], "channel": channel},
+        )
+        return r.json()["order_number"]
+
+    first = await make("Shopify")
+    await make("Wholesale")
+    await make("Shopify")
+
+    shopify = await client.get("/api/nwms/orders?channel=Shopify", headers=context["headers"])
+    assert {o["channel"] for o in shopify.json()} == {"Shopify"}
+    assert len(shopify.json()) == 2
+
+    hit = await client.get(
+        f"/api/nwms/orders?search={first}", headers=context["headers"]
+    )
+    assert [o["order_number"] for o in hit.json()] == [first]
+
+    combined = await client.get(
+        f"/api/nwms/orders?search={first}&channel=Wholesale", headers=context["headers"]
+    )
+    assert combined.json() == []
+
+
+@pytest.mark.asyncio
+async def test_channels_endpoint_returns_distinct_values(client: AsyncClient, context):
+    for channel in ("Shopify", "Wholesale", "Shopify"):
+        await client.post(
+            "/api/nwms/orders",
+            headers=context["headers"],
+            json={"warehouse_guid": context["warehouse_guid"], "channel": channel},
+        )
+    # A channel-less order must not contribute a null entry.
+    await client.post(
+        "/api/nwms/orders",
+        headers=context["headers"],
+        json={"warehouse_guid": context["warehouse_guid"]},
+    )
+
+    r = await client.get("/api/nwms/orders/channels", headers=context["headers"])
+    assert r.status_code == 200, r.text
+    assert r.json() == ["Shopify", "Wholesale"]
+
+
+@pytest.mark.asyncio
+async def test_list_carries_item_count_and_route_method(client: AsyncClient, context):
+    created = await client.post(
+        "/api/nwms/orders",
+        headers=context["headers"],
+        json={"warehouse_guid": context["warehouse_guid"]},
+    )
+    body = created.json()
+    order_guid = body["guid"]
+    assert body["item_count"] == 0
+    assert body["route_generation_method"] is None
+
+    await client.post(
+        "/api/nwms/picking-routes",
+        headers=context["headers"],
+        json={"order_guid": order_guid, "generation_method": "deterministic"},
+    )
+
+    listed = (await client.get("/api/nwms/orders", headers=context["headers"])).json()
+    row = next(o for o in listed if o["guid"] == order_guid)
+    assert row["route_generation_method"] == "deterministic"
+
+    detail = (
+        await client.get(f"/api/nwms/orders/{order_guid}", headers=context["headers"])
+    ).json()
+    assert detail["route_generation_method"] == "deterministic"
