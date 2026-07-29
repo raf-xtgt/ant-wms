@@ -13,3 +13,5 @@ pytest-asyncio>=0.23.5
 aiosqlite>=0.20.0
 httpx>=0.27.0
 openpyxl>=3.1.2
+google-adk>=1.0.0,<2.0.0
+datahub-agent-context[google-adk]>=1.6.0.6
