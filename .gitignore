@@ -145,3 +145,4 @@ vite.config.ts.timestamp-*
 # documentation
 .venv
 __pycache__
+creds.json
