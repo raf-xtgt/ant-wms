@@ -1,5 +1,13 @@
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
+
+# pydantic-settings parses .env into this Settings object but does not export it
+# to os.environ. google-genai (used by ADK for Vertex AI) reads
+# GOOGLE_GENAI_USE_VERTEXAI / GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION /
+# GOOGLE_APPLICATION_CREDENTIALS directly from os.environ, so it needs this too.
+load_dotenv()
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

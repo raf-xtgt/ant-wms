@@ -13,5 +13,15 @@ pytest-asyncio>=0.23.5
 aiosqlite>=0.20.0
 httpx>=0.27.0
 openpyxl>=3.1.2
+python-dotenv>=1.0.1
 google-adk>=1.0.0,<2.0.0
-datahub-agent-context[google-adk]>=1.6.0.6
+datahub-agent-context[google-adk]>=1.6.0.16
+# NOTE: datahub-agent-context 1.6.0.16's own metadata pins
+# acryl-datahub[datahub-rest]==1.6.0.6 exactly (a packaging mismatch on
+# Acryl's side — the version number implies lockstep with acryl-datahub but
+# it isn't). That pin predates datahub.api.entities.agent (the AI Agent
+# Registry), which Phase 2F of app/scripts/bootstrap_datahub.py needs. This
+# line forces the newer acryl-datahub despite that stale pin; `pip install`
+# will print a "dependency conflict" warning for this — it's expected and
+# harmless (additive-only change within the same 1.6.0.x release train).
+acryl-datahub[datahub-rest]>=1.6.0.16
