@@ -11,6 +11,7 @@ from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_product_model import Product
 from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+from app.models.app_nwms_wh_layout_node_model import WhLayoutNode
 from app.schemas.app_nwms_putaway_task_schema import (
     PutawayTaskBoardItem,
     PutawayTaskCreate,
@@ -348,4 +349,173 @@ class PutawayTaskService:
 
         await self.db.commit()
         await self.db.refresh(task)
+        return task
+
+    # ------------------------------------------------------------------
+    # Putaway Planner Agent — suggest-location
+    # ------------------------------------------------------------------
+
+    async def suggest_location(
+        self,
+        task_guid: uuid.UUID,
+        tenant_guid: uuid.UUID,
+        datahub_publisher=None,
+    ) -> PutawayTask | None:
+        """Run the Putaway Planner Agent on a single pending task.
+
+        1. Load the task + product + warehouse context.
+        2. Read the product's demand tag from DataHub (via the publisher).
+        3. Score all active candidate locations in the warehouse.
+        4. Persist suggested_location_guid / ai_confidence / ai_allocation_rationale.
+        5. Mirror onto the linked GrnItem if source == 'grn_item'.
+        6. Publish the rationale document to DataHub.
+
+        Status stays 'pending' — this pre-fills the Assign Location modal,
+        it doesn't bypass the human confirmation checkpoint.
+        """
+        from app.agents.putaway_planner import suggest_location as run_agent
+        from app.agents.putaway_planner.suggest_location import ScoringInputs
+        from app.services.datahub_putaway_publisher import (
+            DataHubPutawayPublisher,
+            PutawayPublishResult,
+        )
+
+        task = await self.get_by_guid(task_guid, tenant_guid)
+        if task is None:
+            return None
+
+        if task.status != "pending":
+            raise PutawayTaskStateError(
+                f"Putaway task must be in 'pending' status to suggest a location "
+                f"(currently '{task.status}')"
+            )
+
+        # Load the product for its SKU and name.
+        product_result = await self.db.execute(
+            select(Product).where(
+                Product.guid == task.product_guid,
+                Product.tenant_guid == tenant_guid,
+            )
+        )
+        product = product_result.scalar_one_or_none()
+        if product is None:
+            raise PutawayTaskStateError("Putaway task references a product that no longer exists")
+
+        # -- Step 2: read demand tag from DataHub ----------------------------
+        publisher = datahub_publisher or DataHubPutawayPublisher()
+        demand_tag = publisher.read_demand_tag(tenant_guid, product.sku)
+
+        # -- Step 3: load candidate locations + dispatch points ---------------
+        # All active locations in this warehouse, joined to their parent node for (x, y).
+        candidates_query = (
+            select(
+                WhLayoutNodeLocation.guid,
+                WhLayoutNodeLocation.location_code,
+                WhLayoutNode.x,
+                WhLayoutNode.y,
+            )
+            .join(WhLayoutNode, WhLayoutNodeLocation.layout_node_guid == WhLayoutNode.guid)
+            .where(
+                WhLayoutNodeLocation.tenant_guid == tenant_guid,
+                WhLayoutNode.warehouse_guid == task.warehouse_guid,
+                WhLayoutNodeLocation.status == "active",
+                WhLayoutNode.category == "storage",
+            )
+        )
+        candidates_result = await self.db.execute(candidates_query)
+        candidates = [
+            (row[0], row[1], row[2], row[3])
+            for row in candidates_result.all()
+        ]
+
+        if not candidates:
+            raise PutawayTaskStateError(
+                "No active storage locations in this warehouse to suggest from"
+            )
+
+        # Dispatch points: all shipping/packing-station nodes in this warehouse.
+        dispatch_query = (
+            select(WhLayoutNode.x, WhLayoutNode.y)
+            .where(
+                WhLayoutNode.warehouse_guid == task.warehouse_guid,
+                WhLayoutNode.tenant_guid == tenant_guid,
+                WhLayoutNode.type.in_(("shipping", "packing-station")),
+            )
+        )
+        dispatch_result = await self.db.execute(dispatch_query)
+        dispatch_points = [(row[0], row[1]) for row in dispatch_result.all()]
+
+        # Locations already holding this product (for consolidation bonus).
+        existing_locs_query = (
+            select(Inventory.layout_node_location_guid)
+            .where(
+                Inventory.product_guid == task.product_guid,
+                Inventory.tenant_guid == tenant_guid,
+                Inventory.layout_node_location_guid.isnot(None),
+            )
+        )
+        existing_locs_result = await self.db.execute(existing_locs_query)
+        locations_with_product = set(existing_locs_result.scalars().all())
+
+        # -- Run the agent scoring + LLM narration ---------------------------
+        inputs = ScoringInputs(
+            candidates=candidates,
+            dispatch_points=dispatch_points,
+            locations_with_same_product=locations_with_product,
+            demand_tag=demand_tag,
+        )
+
+        suggestion = await run_agent(inputs=inputs, product_sku=product.sku)
+        if suggestion is None:
+            raise PutawayTaskStateError("Agent could not produce a suggestion")
+
+        # -- Step 5: persist to Postgres -------------------------------------
+        task.suggested_location_guid = suggestion.location_guid
+        task.ai_confidence = round(suggestion.confidence * 100, 2)  # stored as 0–100 per schema
+        task.ai_allocation_rationale = suggestion.rationale
+
+        # Mirror onto the linked GrnItem if this task came from a GRN.
+        if task.source == "grn_item" and task.source_guid is not None:
+            grn_item_result = await self.db.execute(
+                select(GrnItem).where(
+                    GrnItem.guid == task.source_guid,
+                    GrnItem.tenant_guid == tenant_guid,
+                )
+            )
+            grn_item = grn_item_result.scalar_one_or_none()
+            if grn_item is not None:
+                grn_item.target_location_guid = suggestion.location_guid
+                grn_item.ai_confidence = round(suggestion.confidence * 100, 2)
+                grn_item.ai_allocation_rationale = suggestion.rationale
+
+        await self.db.commit()
+        await self.db.refresh(task)
+
+        # -- Step 6: publish rationale to DataHub (non-blocking) -------------
+        # A DataHub failure here is recorded but never fails the endpoint.
+        try:
+            publish_result = publisher.publish_rationale(
+                tenant_guid=tenant_guid,
+                sku=product.sku,
+                product_name=product.name,
+                location_code=suggestion.location_code,
+                confidence=suggestion.confidence,
+                rationale=suggestion.rationale,
+                pick_path_cost=suggestion.pick_path_cost,
+                demand_tag=suggestion.demand_tag,
+                consolidation=suggestion.consolidation,
+                task_guid=task_guid,
+            )
+        except Exception as exc:
+            publish_result = PutawayPublishResult(
+                status="failed", error=f"{type(exc).__name__}: {exc}"
+            )
+
+        # Attach transient attributes for the router to include in the response
+        # (same pattern as source_label — not a persisted column). `suggestion`
+        # carries pick_path_cost / demand_tag / consolidation / candidates_evaluated,
+        # which only exist on the agent's output, not on the PutawayTask row itself.
+        task._datahub_publish = publish_result  # type: ignore[attr-defined]
+        task._suggestion = suggestion  # type: ignore[attr-defined]
+
         return task

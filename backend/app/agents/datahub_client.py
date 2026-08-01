@@ -40,6 +40,14 @@ ENV = "PROD"
 # upload" a one-filter search rather than a name-prefix guess.
 RAW_UPLOAD_PLATFORM = "file"
 
+# Per-SKU entities live on their own platform so they're distinguishable from both
+# table-level datasets and raw uploads. These are the entities that demand-
+# classification tags attach to (written by Market Trend Analyst, read by Putaway
+# Planner and Warehouse Optimization). One entity per (tenant, sku) — lightweight,
+# created on first write, queried by the Putaway Planner's tag-read and by the
+# Market Trend Analyst's tag-write.
+SKU_PLATFORM = "ant-wms-sku"
+
 # ---------------------------------------------------------------------------
 # Domains (agent_specifications.md §1.3)
 # ---------------------------------------------------------------------------
@@ -98,6 +106,18 @@ def raw_upload_dataset_urn(
 def raw_upload_search_prefix(tenant_guid: uuid.UUID | str) -> str:
     """The name prefix every one of a tenant's raw uploads shares."""
     return f"raw_upload.{tenant_guid}."
+
+
+def sku_dataset_urn(tenant_guid: uuid.UUID | str, sku: str) -> DatasetUrn:
+    """The deterministic dataset URN for one SKU's per-product entity.
+
+    This is the entity that demand-classification tags attach to and that the
+    Putaway Planner reads from. One per (tenant, sku) — the Market Trend Analyst
+    writes them, the Putaway Planner and Warehouse Optimization Agent read them.
+    Created on first write (upsert semantics), so a read on a URN that doesn't
+    exist yet means "no demand tag" rather than an error.
+    """
+    return DatasetUrn(platform=SKU_PLATFORM, name=f"{tenant_guid}.{sku}", env=ENV)
 
 
 # ---------------------------------------------------------------------------

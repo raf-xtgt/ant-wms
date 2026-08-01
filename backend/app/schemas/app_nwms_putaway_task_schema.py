@@ -83,3 +83,31 @@ class PutawayTaskBoardResponse(BaseModel):
     items: list[PutawayTaskBoardItem]
     total: int
     counts: PutawayStatusCounts
+
+
+# ---------------------------------------------------------------------------
+# Putaway Planner Agent — suggest-location response
+# ---------------------------------------------------------------------------
+
+
+class DataHubPutawayPublishSummary(BaseModel):
+    """What the suggest-location endpoint managed to write to DataHub."""
+
+    status: str
+    document_urn: str | None = None
+    error: str | None = None
+
+
+class SuggestLocationResponse(BaseModel):
+    """The Putaway Planner Agent's suggestion, returned from POST /suggest-location."""
+
+    guid: uuid.UUID
+    suggested_location_guid: uuid.UUID
+    suggested_location_code: str | None = None
+    ai_confidence: float
+    ai_allocation_rationale: str
+    pick_path_cost: float
+    demand_tag: str | None = None
+    consolidation: bool = False
+    candidates_evaluated: int = 0
+    datahub: DataHubPutawayPublishSummary | None = None

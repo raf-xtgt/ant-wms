@@ -5,10 +5,12 @@ from fastapi import APIRouter, HTTPException, Query, status
 from app.dependencies import ActiveUserDep, DbDep, TenantDep
 from app.schemas.app_nwms_putaway_task_schema import (
     ConfirmPlacementRequest,
+    DataHubPutawayPublishSummary,
     PutawayTaskBoardResponse,
     PutawayTaskCreate,
     PutawayTaskUpdate,
     PutawayTaskResponse,
+    SuggestLocationResponse,
 )
 from app.services.app_nwms_putaway_task_service import PutawayTaskService, PutawayTaskStateError
 
@@ -97,6 +99,67 @@ async def delete_putaway_task(task_guid: uuid.UUID, db: DbDep, tenant_guid: Tena
     deleted = await service.delete(task_guid, tenant_guid)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Putaway task not found")
+
+
+@router.post("/{task_guid}/suggest-location", response_model=SuggestLocationResponse)
+async def suggest_putaway_location(
+    task_guid: uuid.UUID,
+    db: DbDep,
+    tenant_guid: TenantDep,
+):
+    """Run the Putaway Planner Agent to suggest a storage location for this task.
+
+    Pre-fills suggested_location_guid / ai_confidence / ai_allocation_rationale.
+    Status stays 'pending' — a human still confirms via the Assign Location action.
+    """
+    service = PutawayTaskService(db)
+    try:
+        task = await service.suggest_location(task_guid, tenant_guid)
+    except PutawayTaskStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Putaway task not found")
+
+    # Read the publish result from the transient attribute set by the service.
+    publish = getattr(task, "_datahub_publish", None)
+    datahub_summary = None
+    if publish is not None:
+        datahub_summary = DataHubPutawayPublishSummary(
+            status=publish.status,
+            document_urn=publish.document_urn,
+            error=publish.error,
+        )
+
+    # Resolve the suggested location code for the response.
+    location_code = None
+    if task.suggested_location_guid:
+        from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
+        from sqlalchemy import select
+
+        loc_result = await db.execute(
+            select(WhLayoutNodeLocation.location_code).where(
+                WhLayoutNodeLocation.guid == task.suggested_location_guid
+            )
+        )
+        location_code = loc_result.scalar_one_or_none()
+
+    # The fields that only exist on the agent's output, not on the PutawayTask
+    # row itself — see the transient `_suggestion` attribute the service attaches.
+    suggestion = getattr(task, "_suggestion", None)
+
+    return SuggestLocationResponse(
+        guid=task.guid,
+        suggested_location_guid=task.suggested_location_guid,
+        suggested_location_code=location_code,
+        ai_confidence=float(task.ai_confidence) if task.ai_confidence is not None else 0.0,
+        ai_allocation_rationale=task.ai_allocation_rationale or "",
+        pick_path_cost=suggestion.pick_path_cost if suggestion else 0.0,
+        demand_tag=suggestion.demand_tag if suggestion else None,
+        consolidation=suggestion.consolidation if suggestion else False,
+        candidates_evaluated=suggestion.candidates_evaluated if suggestion else 0,
+        datahub=datahub_summary,
+    )
 
 
 @router.post("/{task_guid}/confirm-placement", response_model=PutawayTaskResponse)
