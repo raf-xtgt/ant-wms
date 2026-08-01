@@ -1,0 +1,118 @@
+"""Shared DataHub identity and client construction for Ant WMS.
+
+Everything in here is a deterministic URN or the one blessed way to build a
+`DataHubClient`. Both the bootstrap script (`app.scripts.bootstrap_datahub`) and
+the agents import from here, so an actor URN or an ownership type is written down
+exactly once: if the bootstrap registers an actor under one id and an agent
+claimed ownership under another, the audit trail silently stops joining up.
+
+The import direction is deliberate — a script importing shared library code is
+the natural way round; `app/agents/` importing from `app/scripts/` would not be.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DatasetUrn,
+    DomainUrn,
+    OwnershipTypeUrn,
+)
+from datahub.sdk.main_client import DataHubClient
+
+from app.config import settings
+
+# ---------------------------------------------------------------------------
+# Platforms and environments
+# ---------------------------------------------------------------------------
+
+# The Postgres tables in schema.sql are what the canonical datasets mirror. Bare
+# table names (rather than db.schema.table) match how agent_specifications.md
+# §1.1 names them, and keep the URNs short enough for agent tools to carry
+# inline.
+PLATFORM = "postgres"
+ENV = "PROD"
+
+# Raw uploads are staged files in Supabase Storage, not tables, so they get their
+# own platform. Keeping them off `postgres` is what makes "find every prior raw
+# upload" a one-filter search rather than a name-prefix guess.
+RAW_UPLOAD_PLATFORM = "file"
+
+# ---------------------------------------------------------------------------
+# Domains (agent_specifications.md §1.3)
+# ---------------------------------------------------------------------------
+
+DOMAIN_INVENTORY = DomainUrn("ant-wms-inventory")
+DOMAIN_DEMAND = DomainUrn("ant-wms-demand-forecasting")
+DOMAIN_WAREHOUSE_OPS = DomainUrn("ant-wms-warehouse-ops")
+
+# ---------------------------------------------------------------------------
+# Ownership model (agent_specifications.md §1.5)
+# ---------------------------------------------------------------------------
+
+# The custom ownership type that separates agent authorship from human
+# authorship. Attaching it is what makes the audit trail answer "which agent
+# wrote this?" rather than just "something wrote this".
+OWNERSHIP_TYPE_AI_AGENT = OwnershipTypeUrn("ant-wms-ai-agent")
+
+ACTOR_DATA_ENGINEER = CorpUserUrn("ant-wms-data-engineer-agent")
+ACTOR_PUTAWAY_PLANNER = CorpUserUrn("ant-wms-putaway-planner-agent")
+ACTOR_TREND_ANALYST = CorpUserUrn("ant-wms-market-trend-analyst")
+ACTOR_OPTIMIZATION = CorpUserUrn("ant-wms-warehouse-optimization-agent")
+ACTOR_WAREHOUSE_MANAGER = CorpUserUrn("ant-wms-warehouse-manager")
+
+
+# ---------------------------------------------------------------------------
+# Deterministic URNs
+# ---------------------------------------------------------------------------
+
+
+def dataset_urn(table: str) -> DatasetUrn:
+    """The deterministic dataset URN for a Postgres table in schema.sql."""
+    return DatasetUrn(platform=PLATFORM, name=table, env=ENV)
+
+
+def raw_upload_dataset_name(tenant_guid: uuid.UUID | str, job_guid: uuid.UUID | str) -> str:
+    """`raw_upload.<tenant>.<job_guid>`, per agent_specifications.md §2 step 2."""
+    return f"raw_upload.{tenant_guid}.{job_guid}"
+
+
+def raw_upload_dataset_urn(
+    tenant_guid: uuid.UUID | str, job_guid: uuid.UUID | str
+) -> DatasetUrn:
+    """The deterministic dataset URN for one import job's staged file.
+
+    Derived purely from (tenant, job) so the same job always resolves to the same
+    entity — which is what lets a later import find its predecessors by search and
+    reuse their confirmed mapping instead of guessing cold.
+    """
+    return DatasetUrn(
+        platform=RAW_UPLOAD_PLATFORM,
+        name=raw_upload_dataset_name(tenant_guid, job_guid),
+        env=ENV,
+    )
+
+
+def raw_upload_search_prefix(tenant_guid: uuid.UUID | str) -> str:
+    """The name prefix every one of a tenant's raw uploads shares."""
+    return f"raw_upload.{tenant_guid}."
+
+
+# ---------------------------------------------------------------------------
+# Client
+# ---------------------------------------------------------------------------
+
+
+def build_client() -> DataHubClient:
+    """Build the client from app config, not from the ambient environment.
+
+    DataHubClient.from_env() would read DATAHUB_GMS_URL / ~/.datahubenv, which is
+    a different source of truth from the backend's .env and would silently point
+    at the wrong instance.
+    """
+    return DataHubClient(
+        server=settings.datahub_gms_url,
+        token=settings.datahub_pat or None,
+    )

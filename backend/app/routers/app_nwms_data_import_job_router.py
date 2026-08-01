@@ -9,6 +9,7 @@ from app.schemas.app_nwms_data_import_job_schema import (
     DataImportJobCreate,
     DataImportJobUpdate,
     DataImportJobResponse,
+    MappingProposalResponse,
     MappingRequest,
     ValidationFindingsResponse,
 )
@@ -20,6 +21,16 @@ from app.services.app_nwms_data_import_job_service import (
     UnsupportedFileTypeError,
 )
 from app.services.storage_service import StorageError
+
+
+def _approver(user) -> tuple[str, str]:
+    """The DataHub actor for the human confirming an import.
+
+    Keyed on email rather than guid so the owner shown in the catalog is a person
+    a reviewer recognises, matching how DataHub names corpusers elsewhere.
+    """
+    label = user.email or str(user.guid)
+    return f"urn:li:corpuser:{label}", label
 
 router = APIRouter(prefix="/data-import-jobs", tags=["data-import-jobs"])
 
@@ -118,6 +129,48 @@ async def upload_inventory_file(
     )
 
 
+@router.post("/{job_guid}/propose-mapping", response_model=MappingProposalResponse)
+async def propose_inventory_mapping(job_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
+    """Step 1.5 — the Data Engineer Agent proposes what each column means.
+
+    Persists nothing. The returned `mapping` is exactly what `/validate` accepts,
+    so the wizard pre-fills its dropdowns with it and a human confirms or corrects
+    them before anything is written — the checkpoint this agent feeds into rather
+    than replaces (agent_specifications.md §2 step 7).
+    """
+    from app.agents.data_engineer import ProposalParseError
+
+    service = DataImportJobService(db)
+    try:
+        result = await service.propose_mapping(job_guid, tenant_guid)
+    except (EmptyFileError, UnsupportedFileTypeError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except ImportJobStateError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except StorageError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    except ProposalParseError as e:
+        # The agent answered but not in the agreed shape. That is an upstream
+        # failure, not a bad request — the human can still map by hand.
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Data import job not found")
+
+    _job, proposal = result
+    return MappingProposalResponse(
+        job_guid=job_guid,
+        mapping=proposal.as_mapping_json(),
+        mappings=[item.model_dump() for item in proposal.mappings],
+        unmatched_columns=[item.model_dump() for item in proposal.unmatched_columns],
+        prior_mapping_note=proposal.prior_mapping_note,
+        prior_raw_upload_urns=proposal.prior_raw_upload_urns,
+        overall_confidence=proposal.overall_confidence,
+        narrative=proposal.narrative,
+        tool_calls=[item.model_dump() for item in proposal.tool_calls],
+    )
+
+
 @router.post("/{job_guid}/validate", response_model=ValidationFindingsResponse)
 async def validate_inventory_mapping(
     job_guid: uuid.UUID,
@@ -145,11 +198,26 @@ async def validate_inventory_mapping(
 
 
 @router.post("/{job_guid}/commit", response_model=CommitResponse)
-async def commit_inventory_import(job_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
-    """Step 3 — writes products and unlocated inventory for every valid row."""
+async def commit_inventory_import(
+    job_guid: uuid.UUID,
+    db: DbDep,
+    tenant_guid: TenantDep,
+    current_user: ActiveUserDep,
+):
+    """Step 3 — writes products and inventory for every valid row.
+
+    The caller is the human who confirmed the mapping, so they are recorded as the
+    approver on the DataHub entities this commit produces.
+    """
+    approver_urn, approver_label = _approver(current_user)
     service = DataImportJobService(db)
     try:
-        counters = await service.commit_import(job_guid, tenant_guid)
+        counters = await service.commit_import(
+            job_guid,
+            tenant_guid,
+            approver_urn=approver_urn,
+            approver_label=approver_label,
+        )
     except InvalidMappingError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except (EmptyFileError, UnsupportedFileTypeError) as e:

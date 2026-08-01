@@ -58,11 +58,9 @@ from datahub.metadata import schema_classes as models
 from datahub.metadata.urns import (
     AssertionUrn,
     CorpUserUrn,
-    DatasetUrn,
     DomainUrn,
     GlossaryNodeUrn,
     GlossaryTermUrn,
-    OwnershipTypeUrn,
     TagUrn,
 )
 from datahub.sdk.dataset import Dataset
@@ -72,6 +70,25 @@ from datahub.sdk.glossary_term import GlossaryTerm
 from datahub.sdk.main_client import DataHubClient
 from datahub.sdk.tag import Tag
 
+# Every URN this script and the agents both need lives in app.agents.datahub_client
+# so it is written down exactly once. If the actor an agent claims ownership under
+# ever drifted from the actor registered here, the audit trail would silently stop
+# joining up.
+from app.agents.datahub_client import (
+    ACTOR_DATA_ENGINEER,
+    ACTOR_OPTIMIZATION,
+    ACTOR_PUTAWAY_PLANNER,
+    ACTOR_TREND_ANALYST,
+    ACTOR_WAREHOUSE_MANAGER,
+    DOMAIN_DEMAND,
+    DOMAIN_INVENTORY,
+    DOMAIN_WAREHOUSE_OPS,
+    ENV,
+    OWNERSHIP_TYPE_AI_AGENT,
+    PLATFORM,
+    build_client,
+    dataset_urn,
+)
 from app.config import settings
 
 # Re-declaring an entity's full desired state on every run is the whole point of
@@ -83,18 +100,13 @@ warnings.filterwarnings("ignore", category=IngestionAttributionWarning)
 # Deterministic identity
 # ---------------------------------------------------------------------------
 
-# The Postgres tables in schema.sql are what these datasets mirror. Bare table
-# names (rather than db.schema.table) match how agent_specifications.md §1.1
-# names them, and keep the URNs short enough for agent tools to carry inline.
-PLATFORM = "postgres"
-ENV = "PROD"
-
+# PLATFORM, ENV, dataset_urn(), the domains, the ownership type and the five
+# actors are imported from app.agents.datahub_client above — they are shared with
+# the agents. What stays here is bootstrap-only: this script is the sole writer
+# of the glossary, tags, data product and assertion.
+#
 # Every id below is hand-chosen and prefixed so a shared DataHub instance can
 # host Ant WMS alongside anything else without collisions.
-DOMAIN_INVENTORY = DomainUrn("ant-wms-inventory")
-DOMAIN_DEMAND = DomainUrn("ant-wms-demand-forecasting")
-DOMAIN_WAREHOUSE_OPS = DomainUrn("ant-wms-warehouse-ops")
-
 GLOSSARY_NODE = GlossaryNodeUrn("ant-wms")
 
 TERM_SKU = GlossaryTermUrn("ant-wms-sku")
@@ -105,24 +117,8 @@ TERM_DEMAND_CLASSIFICATION = GlossaryTermUrn("ant-wms-demand-classification")
 TERM_PICK_PATH_COST = GlossaryTermUrn("ant-wms-pick-path-cost")
 TERM_INVENTORY_AGING = GlossaryTermUrn("ant-wms-inventory-aging")
 
-# The custom ownership type from §1.5 that separates agent authorship from human
-# authorship. Attaching it is what makes the audit trail answer "which agent
-# wrote this?" rather than just "something wrote this".
-OWNERSHIP_TYPE_AI_AGENT = OwnershipTypeUrn("ant-wms-ai-agent")
-
-ACTOR_DATA_ENGINEER = CorpUserUrn("ant-wms-data-engineer-agent")
-ACTOR_PUTAWAY_PLANNER = CorpUserUrn("ant-wms-putaway-planner-agent")
-ACTOR_TREND_ANALYST = CorpUserUrn("ant-wms-market-trend-analyst")
-ACTOR_OPTIMIZATION = CorpUserUrn("ant-wms-warehouse-optimization-agent")
-ACTOR_WAREHOUSE_MANAGER = CorpUserUrn("ant-wms-warehouse-manager")
-
 DATA_PRODUCT_URN = "urn:li:dataProduct:ant-wms"
 ORDER_FRESHNESS_ASSERTION_ID = "ant-wms-order-freshness"
-
-
-def dataset_urn(table: str) -> DatasetUrn:
-    """The deterministic dataset URN for a Postgres table in schema.sql."""
-    return DatasetUrn(platform=PLATFORM, name=table, env=ENV)
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +444,14 @@ DATASETS: list[DatasetSpec] = [
         fields=[
             ("sku", "VARCHAR(255)", "Tenant-unique product code.", TERM_SKU),
             ("name", "VARCHAR(255)", "Human-readable product name.", None),
+            (
+                "description",
+                "TEXT",
+                "Free-text product description. A common column in supplier "
+                "spreadsheets, so it is a live target for the Data Engineer "
+                "Agent's column mapping.",
+                None,
+            ),
             (
                 "category",
                 "VARCHAR(255)",
@@ -1404,19 +1408,6 @@ PHASES: list[tuple[str, object]] = [
     ("2H", create_freshness_assertion),
     ("2I", attach_documents),
 ]
-
-
-def build_client() -> DataHubClient:
-    """Build the client from app config, not from the ambient environment.
-
-    DataHubClient.from_env() would read DATAHUB_GMS_URL / ~/.datahubenv, which is
-    a different source of truth from the backend's .env and would silently point
-    at the wrong instance.
-    """
-    return DataHubClient(
-        server=settings.datahub_gms_url,
-        token=settings.datahub_pat or None,
-    )
 
 
 def main() -> None:

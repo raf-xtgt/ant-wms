@@ -1,3 +1,4 @@
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -26,6 +27,24 @@ async def setup_db():
     yield
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+
+@pytest.fixture(autouse=True)
+def fake_datahub(monkeypatch):
+    """Keeps the suite off the network.
+
+    The inventory import's commit step publishes to DataHub, so without this every
+    test that commits an import would emit real entities into whatever instance
+    DATAHUB_GMS_URL happens to point at. Autouse so no test can forget; tests that
+    care about what was published take this fixture and assert on it.
+    """
+    from tests.fake_datahub import FakeDataHubClient
+
+    client = FakeDataHubClient()
+    monkeypatch.setattr(
+        "app.services.datahub_import_publisher.build_client", lambda: client
+    )
+    return client
+
 
 @pytest_asyncio.fixture
 async def db_session():

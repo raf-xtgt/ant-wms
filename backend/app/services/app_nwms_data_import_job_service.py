@@ -1,5 +1,8 @@
+import asyncio
+import logging
 import uuid
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,12 +11,14 @@ from app.models.app_nwms_data_import_job_model import DataImportJob
 from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_product_model import Product
 from app.models.app_nwms_putaway_task_model import PutawayTask
+from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
 from app.schemas.app_nwms_data_import_job_schema import (
     CANONICAL_FIELDS,
     REQUIRED_CANONICAL_FIELDS,
     DataImportJobCreate,
     DataImportJobUpdate,
 )
+from app.services.datahub_import_publisher import DataHubImportPublisher, PublishResult
 from app.services.file_row_streaming import (
     CONTENT_TYPES,
     CSV_SUFFIX,
@@ -25,6 +30,9 @@ from app.services.file_row_streaming import (
 )
 from app.services.storage_service import StorageService, build_object_path
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.agents.data_engineer import MappingProposal
+
 # Re-exported so existing importers (the router, tests) keep resolving these from
 # here even though they now live in file_row_streaming.
 __all__ = [
@@ -34,6 +42,8 @@ __all__ = [
     "InvalidMappingError",
     "UnsupportedFileTypeError",
 ]
+
+logger = logging.getLogger(__name__)
 
 PREVIEW_ROW_LIMIT = 20
 MAX_REPORTED_ISSUES = 50
@@ -85,13 +95,18 @@ def _map_row(headers: list[str], row: list[str], mapping: dict[str, str | None])
 
 
 def _validate_row(
-    values: dict[str, str], seen_skus: set[str], existing_skus: set[str]
+    values: dict[str, str],
+    seen_skus: set[str],
+    existing_skus: set[str],
+    known_location_codes: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Returns (errors, warnings) for one mapped row.
 
     Errors block the row from being imported. Warnings do not — a SKU that already
     exists for the tenant is reported so the wizard can surface it, but the commit
-    step still upserts it.
+    step still upserts it. An unrecognised `location_code` is likewise a warning:
+    rejecting an otherwise-good product row over a typo'd bin code would lose real
+    stock data, so the row is imported unlocated and picked up by putaway instead.
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -118,6 +133,16 @@ def _validate_row(
         raw_value = values.get(field, "").strip()
         if raw_value and _parse_non_negative_int(raw_value) is None:
             errors.append(f"{field} '{raw_value}' is not a non-negative integer")
+
+    # Referential check (agent_specifications.md §2 step 6): a supplied bin code
+    # must resolve to a real location for this tenant.
+    location_code = values.get("location_code", "").strip()
+    if location_code and known_location_codes is not None:
+        if location_code not in known_location_codes:
+            warnings.append(
+                f"location_code '{location_code}' does not exist in this warehouse — "
+                "the stock will be imported unlocated and queued for putaway"
+            )
 
     return errors, warnings
 
@@ -154,9 +179,17 @@ def _normalise_mapping(mapping: dict[str, str | None], headers: list[str]) -> di
 
 
 class DataImportJobService:
-    def __init__(self, db: AsyncSession, storage: StorageService | None = None) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        storage: StorageService | None = None,
+        datahub: DataHubImportPublisher | None = None,
+    ) -> None:
         self.db = db
         self.storage = storage or StorageService()
+        # Constructed eagerly but connects lazily — building it here is what lets
+        # a test inject a fake client without patching module globals.
+        self.datahub = datahub or DataHubImportPublisher()
 
     # -- CRUD ---------------------------------------------------------------
 
@@ -270,6 +303,45 @@ class DataImportJobService:
 
         return job, headers, sample_rows
 
+    async def propose_mapping(
+        self, job_guid: uuid.UUID, tenant_guid: uuid.UUID
+    ) -> tuple[DataImportJob, "MappingProposal"] | None:
+        """Ask the Data Engineer Agent what this file's columns mean.
+
+        Reads nothing but the already-staged file and writes nothing at all — the
+        proposal exists to pre-fill the mapping step, and `/validate` and
+        `/commit` still own everything that gets persisted.
+        """
+        # Imported here rather than at module scope: the ADK runtime is heavy, and
+        # the import wizard's other two steps have no business paying for it.
+        from app.agents.data_engineer import propose_mapping as run_agent
+
+        job = await self.get_by_guid(job_guid, tenant_guid)
+        if job is None:
+            return None
+        if not job.storage_path:
+            raise ImportJobStateError("Import job has no stored file to map")
+
+        raw = await self.storage.download(job.storage_path)
+        headers, rows = _open_rows(raw, job.filename)
+
+        sample_rows: list[list[str]] = []
+        for row in rows:
+            if _is_blank(row):
+                continue
+            sample_rows.append([row[i] if i < len(row) else "" for i in range(len(headers))])
+            if len(sample_rows) >= PREVIEW_ROW_LIMIT:
+                break
+
+        proposal = await run_agent(
+            tenant_guid=tenant_guid,
+            job_guid=job.guid,
+            filename=job.filename,
+            headers=headers,
+            sample_rows=sample_rows,
+        )
+        return job, proposal
+
     async def validate_mapping(
         self, job_guid: uuid.UUID, tenant_guid: uuid.UUID, mapping: dict[str, str | None]
     ) -> dict | None:
@@ -292,6 +364,13 @@ class DataImportJobService:
         )
         existing_skus = set(existing_result.scalars())
 
+        # Only pay for the location lookup when the mapping actually targets it.
+        known_location_codes: set[str] | None = None
+        if "location_code" in confirmed_mapping.values():
+            known_location_codes = set(
+                (await self._location_guids_by_code(tenant_guid)).keys()
+            )
+
         seen_skus: set[str] = set()
         issues: list[dict] = []
         total_rows = valid_rows = invalid_rows = warning_rows = 0
@@ -304,7 +383,9 @@ class DataImportJobService:
             row_number = index + 2  # header occupies row 1
 
             values = _map_row(headers, row, confirmed_mapping)
-            errors, warnings = _validate_row(values, seen_skus, existing_skus)
+            errors, warnings = _validate_row(
+                values, seen_skus, existing_skus, known_location_codes
+            )
 
             sku = values.get("sku", "").strip()
             if sku:
@@ -342,8 +423,20 @@ class DataImportJobService:
 
         return findings
 
-    async def commit_import(self, job_guid: uuid.UUID, tenant_guid: uuid.UUID) -> dict | None:
-        """Step 3 — re-stream the file and write products + unlocated inventory."""
+    async def commit_import(
+        self,
+        job_guid: uuid.UUID,
+        tenant_guid: uuid.UUID,
+        approver_urn: str | None = None,
+        approver_label: str | None = None,
+    ) -> dict | None:
+        """Step 3 — re-stream the file and write products + inventory.
+
+        Stock with a valid `location_code` lands placed; everything else lands
+        unlocated with a putaway task, as before. Once Postgres has committed, the
+        same import is published to DataHub (raw upload entity, column-level
+        lineage, findings document, ownership) — see `_publish_to_datahub`.
+        """
         job = await self.get_by_guid(job_guid, tenant_guid)
         if job is None:
             return None
@@ -363,6 +456,10 @@ class DataImportJobService:
         )
         existing_skus = set(existing_result.scalars())
 
+        location_guids: dict[str, uuid.UUID] = {}
+        if "location_code" in confirmed_mapping.values():
+            location_guids = await self._location_guids_by_code(tenant_guid)
+
         seen_skus: set[str] = set()
         counters = {
             "imported": 0,
@@ -378,7 +475,7 @@ class DataImportJobService:
                 continue
 
             values = _map_row(headers, row, confirmed_mapping)
-            errors, _ = _validate_row(values, seen_skus, existing_skus)
+            errors, _ = _validate_row(values, seen_skus, existing_skus, set(location_guids))
 
             sku = values.get("sku", "").strip()
             if sku:
@@ -390,11 +487,15 @@ class DataImportJobService:
 
             batch.append(values)
             if len(batch) >= COMMIT_BATCH_SIZE:
-                await self._flush_batch(batch, tenant_guid, job.warehouse_guid, job.guid, counters)
+                await self._flush_batch(
+                    batch, tenant_guid, job.warehouse_guid, job.guid, counters, location_guids
+                )
                 batch = []
 
         if batch:
-            await self._flush_batch(batch, tenant_guid, job.warehouse_guid, job.guid, counters)
+            await self._flush_batch(
+                batch, tenant_guid, job.warehouse_guid, job.guid, counters, location_guids
+            )
 
         findings = dict(job.validation_findings or {})
         findings.update(
@@ -411,7 +512,87 @@ class DataImportJobService:
         await self.db.commit()
         await self.db.refresh(job)
 
+        # Everything below this line is metadata. The rows are already durable, so
+        # nothing here may raise past this method or touch the session's
+        # transaction state — see _publish_to_datahub.
+        publish = await self._publish_to_datahub(
+            job=job,
+            tenant_guid=tenant_guid,
+            headers=headers,
+            mapping=confirmed_mapping,
+            findings=findings,
+            counters=counters,
+            approver_urn=approver_urn,
+            approver_label=approver_label,
+        )
+        counters["datahub"] = publish.as_findings()
         return counters
+
+    async def _publish_to_datahub(
+        self,
+        *,
+        job: DataImportJob,
+        tenant_guid: uuid.UUID,
+        headers: list[str],
+        mapping: dict[str, str | None],
+        findings: dict,
+        counters: dict,
+        approver_urn: str | None,
+        approver_label: str | None,
+    ) -> PublishResult:
+        """Publish a committed import to DataHub without risking the committed rows.
+
+        The catalog is a separate system with its own failure modes, and the
+        Postgres transaction this service owns has already closed. So a DataHub
+        outage becomes a recorded `status: "failed"` on the job, never an
+        exception the router turns into a 5xx for an import that actually
+        succeeded. The SDK is `requests`-based, hence the thread.
+        """
+        try:
+            result = await asyncio.to_thread(
+                self.datahub.publish_import,
+                tenant_guid=tenant_guid,
+                job_guid=job.guid,
+                filename=job.filename,
+                headers=headers,
+                mapping=mapping,
+                findings=findings,
+                counters=counters,
+                approver_urn=approver_urn,
+                approver_label=approver_label,
+            )
+        except Exception as exc:  # noqa: BLE001 - deliberately broad, see docstring
+            logger.exception("DataHub publish failed for import job %s", job.guid)
+            result = PublishResult(status="failed", error=f"{type(exc).__name__}: {exc}")
+
+        # Recording the outcome is itself best-effort: a second failure here must
+        # not undo the first commit either.
+        try:
+            job.raw_dataset_urn = result.raw_dataset_urn or job.raw_dataset_urn
+            job.validation_findings = {**findings, "datahub": result.as_findings()}
+            await self.db.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Could not record the DataHub publish outcome on job %s", job.guid
+            )
+            await self.db.rollback()
+
+        return result
+
+    async def _location_guids_by_code(self, tenant_guid: uuid.UUID) -> dict[str, uuid.UUID]:
+        """Every active bin code for the tenant, mapped to its guid.
+
+        Loaded once per validate/commit rather than per row: a location code is a
+        tenant-unique string, so this is the whole referential integrity check for
+        `location_code` in one query.
+        """
+        result = await self.db.execute(
+            select(WhLayoutNodeLocation.location_code, WhLayoutNodeLocation.guid).where(
+                WhLayoutNodeLocation.tenant_guid == tenant_guid,
+                WhLayoutNodeLocation.status == "active",
+            )
+        )
+        return {code: guid for code, guid in result.all()}
 
     async def _flush_batch(
         self,
@@ -420,19 +601,23 @@ class DataImportJobService:
         warehouse_guid: uuid.UUID,
         job_guid: uuid.UUID,
         counters: dict[str, int],
+        location_guids: dict[str, uuid.UUID] | None = None,
     ) -> None:
-        """Upserts one batch of products and adds their unlocated inventory rows.
+        """Upserts one batch of products and adds their inventory rows.
 
-        Each new unlocated inventory row also gets a matching putaway task so the
-        stock surfaces on the Putaway tab instead of just existing silently.
+        Stock whose row supplied a bin code that resolves for this tenant is
+        written already placed. Everything else is unlocated and gets a matching
+        putaway task, so it surfaces on the Putaway tab instead of just existing
+        silently.
         """
+        location_guids = location_guids or {}
         skus = [values["sku"].strip() for values in batch]
         result = await self.db.execute(
             select(Product).where(Product.tenant_guid == tenant_guid, Product.sku.in_(skus))
         )
         products_by_sku = {product.sku: product for product in result.scalars()}
 
-        pending: list[tuple[Product, int]] = []
+        pending: list[tuple[Product, int, uuid.UUID | None]] = []
 
         for values in batch:
             sku = values["sku"].strip()
@@ -477,30 +662,36 @@ class DataImportJobService:
                 counters["products_updated"] += 1
 
             counters["imported"] += 1
-            pending.append((product, quantity))
+            # An unrecognised code was already reported as a warning at validate
+            # time; here it just means the stock lands unlocated.
+            location_guid = location_guids.get(values.get("location_code", "").strip())
+            pending.append((product, quantity, location_guid))
 
         # Flush so newly created products have their guids before inventory rows
         # reference them.
         await self.db.flush()
 
-        created_inventory: list[Inventory] = []
-        for product, quantity in pending:
+        unlocated_inventory: list[Inventory] = []
+        for product, quantity, location_guid in pending:
             if quantity > 0:
                 inventory = Inventory(
                     tenant_guid=tenant_guid,
                     product_guid=product.guid,
                     batch_guid=None,
-                    layout_node_location_guid=None,
+                    layout_node_location_guid=location_guid,
                     quantity_on_hand=quantity,
                 )
                 self.db.add(inventory)
-                created_inventory.append(inventory)
+                # Stock that arrived with a known bin is already put away — it
+                # needs no putaway task.
+                if location_guid is None:
+                    unlocated_inventory.append(inventory)
 
         # Flush so the new inventory rows have their guids before putaway tasks
         # link back to them.
         await self.db.flush()
 
-        for inventory in created_inventory:
+        for inventory in unlocated_inventory:
             self.db.add(
                 PutawayTask(
                     tenant_guid=tenant_guid,

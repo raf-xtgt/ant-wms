@@ -5,6 +5,12 @@ from pydantic import BaseModel, Field
 
 # Canonical product/inventory fields a raw spreadsheet column can be mapped onto.
 # `sku` and `name` are required — a mapping that omits either is rejected.
+#
+# `location_code` is optional and matches the same-named field the GRN pipeline
+# already accepts. It exists so the referential quality check in
+# agent_specifications.md §2 step 6 has something to check: a supplied bin code is
+# looked up in app_nwms_wh_layout_node_location, and stock with a valid one is
+# committed already placed instead of unlocated.
 CANONICAL_FIELDS: tuple[str, ...] = (
     "sku",
     "name",
@@ -13,6 +19,7 @@ CANONICAL_FIELDS: tuple[str, ...] = (
     "unit_cost",
     "reorder_point",
     "quantity_on_hand",
+    "location_code",
 )
 REQUIRED_CANONICAL_FIELDS: tuple[str, ...] = ("sku", "name")
 
@@ -97,6 +104,22 @@ class ValidationFindingsResponse(BaseModel):
     issues_truncated: bool
 
 
+class DataHubPublishSummary(BaseModel):
+    """What the commit step managed to write to DataHub, reported separately.
+
+    Postgres is already committed by the time these writes run, so a catalog
+    outage is not an import failure — `status: "failed"` here means the rows
+    landed but the metadata did not, which is a different thing to fix.
+    """
+
+    status: str
+    raw_dataset_urn: str | None = None
+    document_urn: str | None = None
+    lineage_edges: int = 0
+    lineage_targets: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
 class CommitResponse(BaseModel):
     """Step 3 result — drives the wizard's success banner."""
 
@@ -106,3 +129,53 @@ class CommitResponse(BaseModel):
     products_created: int
     products_updated: int
     putaway_tasks_created: int
+    datahub: DataHubPublishSummary | None = None
+
+
+# ---------------------------------------------------------------------------
+# Data Engineer Agent — mapping proposal (agent_specifications.md §2)
+# ---------------------------------------------------------------------------
+
+
+class ProposedColumnMapping(BaseModel):
+    raw_column: str
+    canonical_field: str
+    confidence: float
+    rationale: str = ""
+
+
+class UnmatchedColumn(BaseModel):
+    raw_column: str
+    reason: str = ""
+
+
+class AgentToolCall(BaseModel):
+    """One read-only DataHub tool call the agent made while reasoning.
+
+    Surfaced rather than only logged so the wizard can show *why* a proposal looks
+    the way it does — in particular, that the search for prior uploads is what
+    informed it.
+    """
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    result_preview: str = ""
+
+
+class MappingProposalResponse(BaseModel):
+    """The Data Engineer Agent's proposal. Nothing here has been persisted.
+
+    `mapping` is the proposal in the exact shape `POST /{guid}/validate` accepts,
+    so the wizard can pre-fill its dropdowns and a human can correct them before
+    anything is written.
+    """
+
+    job_guid: uuid.UUID
+    mapping: dict[str, str | None]
+    mappings: list[ProposedColumnMapping]
+    unmatched_columns: list[UnmatchedColumn]
+    prior_mapping_note: str | None = None
+    prior_raw_upload_urns: list[str] = Field(default_factory=list)
+    overall_confidence: float | None = None
+    narrative: str = ""
+    tool_calls: list[AgentToolCall] = Field(default_factory=list)
