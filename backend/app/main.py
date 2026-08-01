@@ -22,6 +22,7 @@ from app.routers import app_nwms_picking_step_router
 from app.routers import app_nwms_data_import_job_router
 from app.routers import app_nwms_grn_import_job_router
 from app.routers import app_nwms_shuffle_task_router
+from app.routers import app_nwms_agents_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -78,6 +79,9 @@ def create_app() -> FastAPI:
     app.include_router(app_nwms_data_import_job_router.router, prefix=url_prefix, tags=["data-import-jobs"])
     app.include_router(app_nwms_grn_import_job_router.router, prefix=url_prefix, tags=["grn-import-jobs"])
     app.include_router(app_nwms_shuffle_task_router.router, prefix=url_prefix, tags=["shuffle-tasks"])
+
+    # Agent on-demand triggers
+    app.include_router(app_nwms_agents_router.router, prefix=url_prefix, tags=["agents"])
 
     return app
 

@@ -43,6 +43,9 @@ def fake_datahub(monkeypatch):
     monkeypatch.setattr(
         "app.services.datahub_import_publisher.build_client", lambda: client
     )
+    monkeypatch.setattr(
+        "app.services.datahub_trend_publisher.build_client", lambda: client
+    )
     return client
 
 

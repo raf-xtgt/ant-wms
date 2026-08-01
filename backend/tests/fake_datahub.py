@@ -46,12 +46,33 @@ class FakeLineageClient:
 class FakeGraph:
     def __init__(self, recorder: "FakeDataHubClient") -> None:
         self._recorder = recorder
+        # Configurable canned responses — tests set these before calling code
+        # that reads them, so the real parsing logic (not a re-implementation
+        # of it) is what's under test. Shapes match the real DataHubGraph
+        # methods exactly (verified against the live server):
+        #   execute_graphql() returns the unwrapped `data` payload directly.
+        #   get_search_results() returns {"entities": [...]}.
+        self.graphql_response: dict[str, Any] = {}
+        self.search_results_response: dict[str, Any] = {"entities": []}
+        self.graphql_calls: list[dict] = []
+        self.search_calls: list[dict] = []
 
     def emit_mcp(self, mcp: Any) -> None:
         self._recorder.mcps.append(mcp)
 
     def exists(self, urn: str) -> bool:
         return False
+
+    def execute_graphql(self, query: str, variables: Any = None, **kwargs: Any) -> dict:
+        self.graphql_calls.append({"query": query, "variables": variables})
+        return self.graphql_response
+
+    def get_search_results(self, start: int = 0, count: int = 1, entity: str = "dataset") -> dict:
+        self.search_calls.append({"start": start, "count": count, "entity": entity})
+        return self.search_results_response
+
+    def get_tags(self, entity_urn: str) -> Any:
+        return None
 
 
 class FakeDataHubClient:
