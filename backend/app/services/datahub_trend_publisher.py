@@ -20,6 +20,7 @@ Mirrors datahub_putaway_publisher.py's structure:
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
@@ -348,6 +349,68 @@ class DataHubTrendPublisher:
 
         logger.info("Tagged SKU %s with '%s' (tenant %s)", sku, new_tag, tenant_guid)
         return TrendPublishResult(status="ok", tag_written=new_tag)
+
+    # ------------------------------------------------------------------
+    # Step 9: Lineage write — source data -> classified SKU entity
+    # ------------------------------------------------------------------
+
+    def write_lineage_edge(
+        self, tenant_guid: uuid.UUID | str, sku: str
+    ) -> TrendPublishResult:
+        """Write a lineage edge from app_nwms_order/app_nwms_order_item to the
+        SKU's per-product entity (agent_specifications.md §5 step 9).
+
+        This is what gives the Warehouse Optimization Agent's staleness check
+        (§6 step 2) a real edge to walk. Uses a raw MCP emission rather than
+        `client.lineage.add_lineage()`: that convenience method has no
+        parameter for the audit timestamp and always writes `auditStamp.time=0`
+        (verified against the live SDK) — useless for a check that depends on
+        comparing this edge's write time against an assertion's failure time.
+        """
+        from datahub.emitter.mcp import MetadataChangeProposalWrapper
+        from datahub.metadata.schema_classes import (
+            AuditStampClass,
+            DatasetLineageTypeClass,
+            UpstreamClass,
+            UpstreamLineageClass,
+        )
+
+        sku_urn = str(sku_dataset_urn(tenant_guid, sku))
+        now_ms = int(time.time() * 1000)
+        audit_stamp = AuditStampClass(time=now_ms, actor=str(ACTOR_TREND_ANALYST))
+
+        try:
+            self.client._graph.emit_mcp(
+                MetadataChangeProposalWrapper(
+                    entityUrn=sku_urn,
+                    aspect=UpstreamLineageClass(
+                        upstreams=[
+                            UpstreamClass(
+                                dataset=ORDER_DATASET_URN,
+                                type=DatasetLineageTypeClass.TRANSFORMED,
+                                auditStamp=audit_stamp,
+                            ),
+                            UpstreamClass(
+                                dataset=ORDER_ITEM_DATASET_URN,
+                                type=DatasetLineageTypeClass.TRANSFORMED,
+                                auditStamp=audit_stamp,
+                            ),
+                        ]
+                    ),
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to write lineage edge for SKU %s: %s", sku, exc
+            )
+            return TrendPublishResult(
+                status="failed", error=f"{type(exc).__name__}: {exc}"
+            )
+
+        logger.info(
+            "Wrote lineage edge for SKU %s (tenant %s) at %dms", sku, tenant_guid, now_ms
+        )
+        return TrendPublishResult(status="ok")
 
     # ------------------------------------------------------------------
     # Step 4b: Document write — rationale per SKU

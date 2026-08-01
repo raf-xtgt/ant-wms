@@ -259,6 +259,12 @@ async def run_cycle(
         if doc_result.status == "failed":
             errors.append(f"Doc write failed for {classified.sku}: {doc_result.error}")
 
+        # Step 9: lineage edge from the source data to this classification —
+        # what the Warehouse Optimization Agent's staleness check walks.
+        lineage_result = publisher.write_lineage_edge(tenant_guid, classified.sku)
+        if lineage_result.status == "failed":
+            errors.append(f"Lineage write failed for {classified.sku}: {lineage_result.error}")
+
         changes.append({
             "sku": classified.sku,
             "previous_classification": previous_classification,

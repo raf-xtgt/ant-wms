@@ -56,6 +56,11 @@ class FakeGraph:
         self.search_results_response: dict[str, Any] = {"entities": []}
         self.graphql_calls: list[dict] = []
         self.search_calls: list[dict] = []
+        # Configurable per-URN aspect responses for get_aspect().
+        # Key: (entity_urn, aspect_type) or just entity_urn for tags.
+        self.aspect_responses: dict[tuple[str, str], Any] = {}
+        # Configurable per-URN tags responses for get_tags().
+        self.tags_responses: dict[str, Any] = {}
 
     def emit_mcp(self, mcp: Any) -> None:
         self._recorder.mcps.append(mcp)
@@ -72,7 +77,15 @@ class FakeGraph:
         return self.search_results_response
 
     def get_tags(self, entity_urn: str) -> Any:
-        return None
+        return self.tags_responses.get(entity_urn)
+
+    def get_aspect(self, entity_urn: str, aspect_type: str) -> Any:
+        """Return a configurable aspect response for staleness checks.
+
+        Tests set self.aspect_responses[(urn, type)] to a mock object whose
+        attributes (.upstreams, .auditStamp, etc.) the real publisher code reads.
+        """
+        return self.aspect_responses.get((entity_urn, aspect_type))
 
 
 class FakeDataHubClient:

@@ -71,6 +71,7 @@ class FakeTrendPublisher:
         self.decline_calls: list = []
         self.tag_calls: list = []
         self.rationale_calls: list = []
+        self.lineage_calls: list = []
 
     def discover_datasets(self) -> list[dict]:
         self.discover_calls.append(True)
@@ -94,6 +95,10 @@ class FakeTrendPublisher:
     def write_demand_tag(self, **kwargs) -> TrendPublishResult:
         self.tag_calls.append(kwargs)
         return TrendPublishResult(status="ok", tag_written=kwargs.get("new_tag"))
+
+    def write_lineage_edge(self, tenant_guid, sku) -> TrendPublishResult:
+        self.lineage_calls.append({"tenant_guid": tenant_guid, "sku": sku})
+        return TrendPublishResult(status="ok")
 
     def publish_rationale(self, **kwargs) -> TrendPublishResult:
         self.rationale_calls.append(kwargs)

@@ -3,7 +3,9 @@
 Mounted under /api/nwms with prefix "/agents". Contains on-demand trigger
 endpoints for agents that aren't triggered by standard CRUD actions.
 
-Currently: POST /agents/market-trend-analyst/run
+Currently:
+- POST /agents/market-trend-analyst/run
+- POST /agents/warehouse-optimization/run
 """
 
 import uuid
@@ -108,5 +110,77 @@ async def run_market_trend_analyst(
         trust_gate=trust_gate,
         changes=changes,
         datahub_decline=datahub_decline,
+        errors=result.errors,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Warehouse Optimization Agent
+# ---------------------------------------------------------------------------
+
+
+class OptimizationTaskResponse(BaseModel):
+    task_guid: str
+    sku: str
+    from_location: str
+    to_location: str
+    quantity: int
+    priority: str
+    reason: str
+    datahub_tag: str
+    datahub_doc: str
+
+
+class WarehouseOptimizationCycleResponse(BaseModel):
+    """Full response from POST /agents/warehouse-optimization/run."""
+
+    status: str  # "optimized" | "no_candidates"
+    eligible_count: int = 0
+    stale_skipped_count: int = 0
+    already_tagged_count: int = 0
+    well_placed_count: int = 0
+    tasks_created: int = 0
+    tasks: list[OptimizationTaskResponse] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+@router.post(
+    "/warehouse-optimization/run",
+    response_model=WarehouseOptimizationCycleResponse,
+)
+async def run_warehouse_optimization(
+    db: DbDep,
+    tenant_guid: TenantDep,
+    limit: Optional[int] = Query(
+        default=None,
+        description="Override MAX_PRODUCTS_PER_CYCLE for testing",
+        ge=1,
+        le=500,
+    ),
+):
+    """Run the Warehouse Optimization agent for the authenticated tenant.
+
+    On-demand trigger. Evaluates demand-tagged products for mis-slotting,
+    generates shuffle tasks for stock that should be relocated, and writes
+    reslot-candidate tags + rationale documents to DataHub.
+    """
+    from app.agents.warehouse_optimization import run_cycle
+
+    result = await run_cycle(
+        db=db,
+        tenant_guid=tenant_guid,
+        limit=limit,
+    )
+
+    tasks = [OptimizationTaskResponse(**t) for t in result.tasks]
+
+    return WarehouseOptimizationCycleResponse(
+        status=result.status,
+        eligible_count=result.eligible_count,
+        stale_skipped_count=result.stale_skipped_count,
+        already_tagged_count=result.already_tagged_count,
+        well_placed_count=result.well_placed_count,
+        tasks_created=result.tasks_created,
+        tasks=tasks,
         errors=result.errors,
     )

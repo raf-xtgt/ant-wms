@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -9,6 +10,8 @@ from app.schemas.app_nwms_shuffle_task_schema import (
     ShuffleTaskResponse,
 )
 from app.services.app_nwms_shuffle_task_service import ShuffleTaskService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/shuffle-tasks", tags=["shuffle-tasks"])
 
@@ -65,3 +68,59 @@ async def delete_shuffle_task(task_guid: uuid.UUID, db: DbDep, tenant_guid: Tena
     deleted = await service.delete(task_guid, tenant_guid)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shuffle task not found")
+
+
+@router.post("/{task_guid}/complete", response_model=ShuffleTaskResponse)
+async def complete_shuffle_task(task_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
+    """Complete a shuffle task: moves it to 'completed' status and clears
+    reslot-candidate tag from the SKU entity in DataHub.
+
+    Rejects with 409 if the task is not in 'pending' status.
+    """
+    service = ShuffleTaskService(db)
+    task = await service.get_by_guid(task_guid, tenant_guid)
+    if task is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shuffle task not found")
+
+    if task.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Task must be in 'pending' status to complete, currently '{task.status}'",
+        )
+
+    # Transition to completed
+    task.status = "completed"
+    await db.commit()
+    await db.refresh(task)
+
+    # Clear reslot-candidate tag in DataHub (best-effort, non-blocking)
+    try:
+        from app.services.datahub_optimization_publisher import DataHubOptimizationPublisher
+        from app.models.app_nwms_product_model import Product
+        from sqlalchemy import select as sa_select
+
+        # Look up the product's SKU and current demand tag
+        prod_result = await db.execute(
+            sa_select(Product.sku, Product.name, Product.demand_classification).where(
+                Product.guid == task.product_guid,
+                Product.tenant_guid == tenant_guid,
+            )
+        )
+        prod_row = prod_result.one_or_none()
+        if prod_row:
+            publisher = DataHubOptimizationPublisher()
+            publisher.complete_task_tags(
+                tenant_guid=tenant_guid,
+                sku=prod_row.sku,
+                product_name=prod_row.name,
+                existing_demand_tag=prod_row.demand_classification,
+            )
+    except Exception:
+        # DataHub tag clearing is best-effort — don't fail the completion, but
+        # a silent failure here is exactly the kind of thing that leaves a
+        # reslot-candidate tag dangling with no trace of why. Log it.
+        logger.warning(
+            "Failed to clear reslot tags in DataHub for task %s", task_guid, exc_info=True
+        )
+
+    return task
