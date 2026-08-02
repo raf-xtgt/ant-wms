@@ -11,6 +11,7 @@ and Vertex AI — see `scripts/verify_data_engineer_agent.py`. Putting a live LL
 call in this suite would make it slow, costly and non-deterministic for no gain.
 """
 
+import json
 import uuid
 
 import pytest
@@ -24,7 +25,10 @@ from app.agents.data_engineer.propose_mapping import (
     build_prompt,
     parse_proposal,
 )
-from app.agents.datahub_client import raw_upload_dataset_urn
+from app.agents.datahub_client import (
+    import_transform_job_urn,
+    raw_upload_dataset_urn,
+)
 from app.models.app_nwms_data_import_job_model import DataImportJob
 from app.models.app_nwms_inventory_model import Inventory
 from app.models.app_nwms_putaway_task_model import PutawayTask
@@ -321,7 +325,7 @@ async def test_commit_places_stock_with_a_known_bin_and_queues_the_rest(
 
 
 @pytest.mark.asyncio
-async def test_commit_publishes_column_lineage_and_findings(
+async def test_commit_publishes_the_raw_upload_and_its_findings(
     client: AsyncClient, tenant_with_bin, fake_storage, fake_datahub, db_session: AsyncSession
 ):
     auth_headers, warehouse_guid, tenant_guid = tenant_with_bin
@@ -358,28 +362,11 @@ async def test_commit_publishes_column_lineage_and_findings(
     approver = next(urn for urn in owners if urn != "urn:li:corpuser:ant-wms-data-engineer-agent")
     assert approver.startswith("urn:li:corpuser:")
 
-    # -- column-level lineage, one edge per mapped column ----------------
-    by_downstream = {call["downstream"]: call for call in fake_datahub.lineage_calls}
-    product_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,app_nwms_product,PROD)"
-    inventory_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,app_nwms_inventory,PROD)"
-    assert set(by_downstream) == {product_urn, inventory_urn}
-
-    for call in by_downstream.values():
-        assert call["upstream"] == expected_urn
-
-    # The mapping is keyed by the *canonical* field, with the raw column as its
-    # upstream — the direction that is easy to get backwards.
-    assert by_downstream[product_urn]["column_lineage"] == {
-        "sku": ["SKU"],
-        "name": ["Product Name"],
-        "category": ["Cat"],
-        "unit_cost": ["Unit Cost ($)"],
-        "reorder_point": ["Reorder Pt"],
-    }
-    assert by_downstream[inventory_urn]["column_lineage"] == {
-        "quantity_on_hand": ["Qty On Hnd"],
-        "layout_node_location_guid": ["Bin"],
-    }
+    # -- no direct raw-upload-to-table edge is written any more ----------
+    # Lineage runs through the generated transform's process entity instead
+    # (§3 step 4); an add_lineage call here would leave the graph showing both a
+    # one-hop and a two-hop path for the same data.
+    assert fake_datahub.lineage_calls == []
 
     # -- the findings document, attached to the raw upload ---------------
     documents = fake_datahub.upserted_of_type("Document")
@@ -396,6 +383,177 @@ async def test_commit_publishes_column_lineage_and_findings(
     assert job.raw_dataset_urn == expected_urn
     assert job.validation_findings["datahub"]["status"] == "ok"
     assert job.validation_findings["datahub"]["lineage_edges"] == 7
+
+
+# ---------------------------------------------------------------------------
+# Code generation (§3) — the transform as a script and as a process entity
+# ---------------------------------------------------------------------------
+
+
+async def _commit_with_locations(client, auth_headers, warehouse_guid):
+    job_guid = await _upload(
+        client, auth_headers, warehouse_guid, "locations.csv", CSV_WITH_LOCATIONS
+    )
+    await client.post(
+        f"/api/nwms/data-import-jobs/{job_guid}/validate",
+        headers=auth_headers,
+        json={"mapping": MAPPING_WITH_LOCATION},
+    )
+    commit = await client.post(
+        f"/api/nwms/data-import-jobs/{job_guid}/commit", headers=auth_headers
+    )
+    assert commit.status_code == 200
+    return job_guid, commit.json()
+
+
+@pytest.mark.asyncio
+async def test_commit_registers_the_transform_and_routes_lineage_through_it(
+    client: AsyncClient, tenant_with_bin, fake_storage, fake_datahub, db_session: AsyncSession
+):
+    """§3 steps 3–4: the transform becomes a process entity, and the import's
+    lineage runs raw upload → that entity → the canonical tables."""
+    auth_headers, warehouse_guid, tenant_guid = tenant_with_bin
+    job_guid, payload = await _commit_with_locations(client, auth_headers, warehouse_guid)
+
+    raw_urn = str(raw_upload_dataset_urn(tenant_guid, job_guid))
+    product_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,app_nwms_product,PROD)"
+    inventory_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,app_nwms_inventory,PROD)"
+
+    # -- one static flow, one job per import -----------------------------
+    flows = fake_datahub.upserted_of_type("DataFlow")
+    assert len(flows) == 1
+    assert str(flows[0].urn) == "urn:li:dataFlow:(ant-wms-agent,ant-wms-data-import,PROD)"
+
+    jobs = fake_datahub.upserted_of_type("DataJob")
+    assert len(jobs) == 1
+    job_entity = jobs[0]
+    assert str(job_entity.urn) == str(import_transform_job_urn(tenant_guid, job_guid))
+
+    # -- the routed lineage: the upload in, both tables out ---------------
+    assert [str(inlet) for inlet in job_entity.inlets] == [raw_urn]
+    assert [str(outlet) for outlet in job_entity.outlets] == [product_urn, inventory_urn]
+
+    # -- column-level granularity survives the reroute --------------------
+    # Dataset-level inlets/outlets alone would silently downgrade §2's per-column
+    # edges, so each mapped column keeps its own field-to-field edge.
+    edges = {
+        (lineage.upstreams[0], lineage.downstreams[0])
+        for lineage in job_entity.fine_grained_lineages
+    }
+    assert edges == {
+        (f"urn:li:schemaField:({raw_urn},SKU)", f"urn:li:schemaField:({product_urn},sku)"),
+        (
+            f"urn:li:schemaField:({raw_urn},Product Name)",
+            f"urn:li:schemaField:({product_urn},name)",
+        ),
+        (f"urn:li:schemaField:({raw_urn},Cat)", f"urn:li:schemaField:({product_urn},category)"),
+        # Parentheses are structural in a URN, so the SDK percent-escapes the
+        # ones inside a column name rather than emitting them raw.
+        (
+            f"urn:li:schemaField:({raw_urn},Unit Cost %28$%29)",
+            f"urn:li:schemaField:({product_urn},unit_cost)",
+        ),
+        (
+            f"urn:li:schemaField:({raw_urn},Reorder Pt)",
+            f"urn:li:schemaField:({product_urn},reorder_point)",
+        ),
+        (
+            f"urn:li:schemaField:({raw_urn},Qty On Hnd)",
+            f"urn:li:schemaField:({inventory_urn},quantity_on_hand)",
+        ),
+        # A bin code feeds the FK it resolves to, not a column named after itself.
+        (
+            f"urn:li:schemaField:({raw_urn},Bin)",
+            f"urn:li:schemaField:({inventory_urn},layout_node_location_guid)",
+        ),
+    }
+
+    # -- the properties the process page has to show ----------------------
+    properties = job_entity.custom_properties
+    assert properties["generated_by"] == "urn:li:corpuser:ant-wms-data-engineer-agent"
+    assert properties["import_job_guid"] == job_guid
+    assert json.loads(properties["confidence_scores"])["quantity_on_hand"] == 1.0
+    assert properties["script_path"].endswith(".py")
+
+    # -- and both columns the schema reserved for this are populated ------
+    job = await db_session.get(DataImportJob, uuid.UUID(job_guid))
+    await db_session.refresh(job)
+    assert job.process_urn == str(import_transform_job_urn(tenant_guid, job_guid))
+    assert job.generated_script_path == properties["script_path"]
+
+    # The edge count the wizard reports is the routed one, not a leftover.
+    assert payload["datahub"]["lineage_edges"] == 7
+    assert payload["datahub"]["codegen"]["status"] == "ok"
+    assert payload["datahub"]["codegen"]["lineage_targets"] == [
+        "app_nwms_product",
+        "app_nwms_inventory",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_generated_script_serialises_this_jobs_confirmed_mapping(
+    client: AsyncClient, tenant_with_bin, fake_storage, db_session: AsyncSession
+):
+    """§3 steps 1–2: a real, runnable artifact, stored beside the raw upload."""
+    auth_headers, warehouse_guid, tenant_guid = tenant_with_bin
+    job_guid, _payload = await _commit_with_locations(client, auth_headers, warehouse_guid)
+
+    job = await db_session.get(DataImportJob, uuid.UUID(job_guid))
+    await db_session.refresh(job)
+
+    # Stored under the same tenant/job prefix as the file it transforms.
+    assert job.generated_script_path.startswith(f"{tenant_guid}/{job_guid}/")
+    assert job.generated_script_path.endswith(".py")
+    assert job.generated_script_path in fake_storage
+
+    script = fake_storage[job.generated_script_path].decode("utf-8")
+
+    # It is the mapping this job confirmed, column for column — not a template.
+    assert "'SKU': 'sku'," in script
+    assert "'Qty On Hnd': 'quantity_on_hand'," in script
+    assert "'Bin': 'location_code'," in script
+
+    # Casts follow the column each field actually lands in.
+    assert "'unit_cost': _decimal(values.get('unit_cost'))," in script
+    assert "'reorder_point': _integer(values.get('reorder_point'))," in script
+    assert "app_nwms_inventory.layout_node_location_guid UUID" in script
+
+    # And the validation rules that really ran, all three kinds.
+    assert "errors.append('missing sku')" in script
+    assert "duplicate sku" in script
+    assert "does not exist in this warehouse" in script
+
+    # Self-contained enough to be worth calling an artifact.
+    compile(script, job.generated_script_path, "exec")
+
+
+@pytest.mark.asyncio
+async def test_a_codegen_failure_still_leaves_the_import_and_its_script_behind(
+    client: AsyncClient, tenant_with_bin, fake_storage, monkeypatch, db_session: AsyncSession
+):
+    """The script goes to storage and the process entity goes to GMS, so one can
+    land without the other. The stored path must survive that, or the failure is
+    unrecoverable rather than merely visible."""
+    monkeypatch.setattr(
+        "app.services.datahub_codegen_publisher.build_client",
+        lambda: ExplodingDataHubClient(),
+    )
+
+    auth_headers, warehouse_guid, _ = tenant_with_bin
+    job_guid, payload = await _commit_with_locations(client, auth_headers, warehouse_guid)
+
+    assert payload["imported"] == 3
+    # The raw upload still published; only the process entity did not.
+    assert payload["datahub"]["status"] == "ok"
+    assert payload["datahub"]["codegen"]["status"] == "failed"
+    assert "GMS unreachable" in payload["datahub"]["codegen"]["error"]
+    assert payload["datahub"]["lineage_edges"] == 0
+
+    job = await db_session.get(DataImportJob, uuid.UUID(job_guid))
+    await db_session.refresh(job)
+    assert job.status == "completed"
+    assert job.process_urn is None
+    assert job.generated_script_path in fake_storage
 
 
 @pytest.mark.asyncio

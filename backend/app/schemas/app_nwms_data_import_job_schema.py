@@ -104,12 +104,32 @@ class ValidationFindingsResponse(BaseModel):
     issues_truncated: bool
 
 
+class CodegenSummary(BaseModel):
+    """What the code-generation step produced (agent_specifications.md §3).
+
+    Reported separately from its parent because it fails separately: the script
+    goes to storage and the process entity goes to GMS, so "script stored, entity
+    missing" is a real and distinct outcome.
+    """
+
+    status: str
+    script_path: str | None = None
+    process_urn: str | None = None
+    flow_urn: str | None = None
+    lineage_edges: int = 0
+    lineage_targets: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
 class DataHubPublishSummary(BaseModel):
     """What the commit step managed to write to DataHub, reported separately.
 
     Postgres is already committed by the time these writes run, so a catalog
     outage is not an import failure — `status: "failed"` here means the rows
     landed but the metadata did not, which is a different thing to fix.
+
+    `lineage_edges` counts the column-level edges that landed; they hang off the
+    generated transform's process entity now, so they come from `codegen`.
     """
 
     status: str
@@ -117,6 +137,7 @@ class DataHubPublishSummary(BaseModel):
     document_urn: str | None = None
     lineage_edges: int = 0
     lineage_targets: list[str] = Field(default_factory=list)
+    codegen: CodegenSummary | None = None
     error: str | None = None
 
 

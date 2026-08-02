@@ -10,12 +10,18 @@ What it writes, all after the Postgres commit has already succeeded:
 
 * the raw upload as a first-class dataset entity, `raw_upload.<tenant>.<job>`,
   with the file's real columns as its schema fields;
-* **column-level** lineage, one edge per confirmed mapping, from that entity to
-  `app_nwms_product` / `app_nwms_inventory`;
 * a findings document on the raw upload recording the mapping and the quality
   findings — this is what a later import reads back to reuse a confirmed mapping;
 * ownership: the Data Engineer Agent as technical owner, the confirming human as
   approver.
+
+Lineage is *not* written here. It used to be — a direct column-level edge from
+the raw upload to each canonical table — but the code-generation extension
+(agent_specifications.md §3) reroutes it through the generated transform's
+process entity, so `datahub_codegen_publisher` owns every lineage edge this
+import produces, column-level ones included. Emitting a direct edge from here as
+well would leave the graph showing both a one-hop and a two-hop path for the same
+data.
 
 Not tied to a database table, so it sits outside the `app_nwms_<table>_service.py`
 naming convention, like `storage_service.py`.
@@ -41,7 +47,7 @@ from app.agents.datahub_client import (
     OWNERSHIP_TYPE_AI_AGENT,
     RAW_UPLOAD_PLATFORM,
     build_client,
-    dataset_urn,
+    import_transform_job_urn,
     raw_upload_dataset_name,
     raw_upload_dataset_urn,
 )
@@ -82,13 +88,21 @@ CANONICAL_TARGETS: dict[str, CanonicalTarget] = {
 
 @dataclass
 class PublishResult:
-    """What the service records on the job so a catalog failure is visible."""
+    """What the service records on the job so a catalog failure is visible.
+
+    `lineage_edges` / `lineage_targets` are still reported here — they are the
+    "how many edges landed" number the wizard has always shown — but they are now
+    filled in by the code-generation step, which is what actually emits them.
+    They stay zero if that step failed, which is exactly what a reader needs to
+    know.
+    """
 
     status: str
     raw_dataset_urn: Optional[str] = None
     document_urn: Optional[str] = None
     lineage_edges: int = 0
     lineage_targets: list[str] = field(default_factory=list)
+    codegen: Optional[dict[str, Any]] = None
     error: Optional[str] = None
 
     def as_findings(self) -> dict[str, Any]:
@@ -99,6 +113,8 @@ class PublishResult:
             "lineage_edges": self.lineage_edges,
             "lineage_targets": self.lineage_targets,
         }
+        if self.codegen is not None:
+            summary["codegen"] = self.codegen
         if self.error:
             summary["error"] = self.error
         return summary
@@ -189,8 +205,11 @@ def _findings_markdown(
         f"- Products updated: **{counters.get('products_updated', 0)}**",
         f"- Putaway tasks created: **{counters.get('putaway_tasks_created', 0)}**",
         "",
-        "Column-level lineage from this upload to the canonical tables is recorded "
-        "on this entity, one edge per mapped column.",
+        "Lineage from this upload to the canonical tables runs through the "
+        "generated transform for this job, "
+        f"`{import_transform_job_urn(tenant_guid, job_guid)}`, which carries one "
+        "column-level edge per mapped column and a link to the script that "
+        "reproduces them.",
         "",
     ]
     return "\n".join(lines)
@@ -228,9 +247,13 @@ class DataHubImportPublisher:
         approver_urn: str | None = None,
         approver_label: str | None = None,
     ) -> PublishResult:
-        """Register the upload, its lineage and its findings. Synchronous — the
-        DataHub SDK is `requests`-based, so the caller runs this off the event
-        loop."""
+        """Register the upload and its findings. Synchronous — the DataHub SDK is
+        `requests`-based, so the caller runs this off the event loop.
+
+        Lineage is the code-generation step's job (see the module docstring), so
+        the returned `lineage_edges` is left at zero for the caller to fill in
+        from that step's result.
+        """
         raw_urn = raw_upload_dataset_urn(tenant_guid, job_guid)
         label = approver_label or "the confirming user"
 
@@ -247,8 +270,6 @@ class DataHubImportPublisher:
             approver_label=label,
         )
 
-        edges, targets = self._write_column_lineage(str(raw_urn), mapping)
-
         document_urn = self._attach_findings_document(
             raw_urn=str(raw_urn),
             tenant_guid=tenant_guid,
@@ -261,19 +282,11 @@ class DataHubImportPublisher:
             approver_label=label,
         )
 
-        logger.info(
-            "Published import %s to DataHub: %s (%d column lineage edges into %s)",
-            job_guid,
-            raw_urn,
-            edges,
-            ", ".join(targets) or "nothing",
-        )
+        logger.info("Published import %s to DataHub: %s", job_guid, raw_urn)
         return PublishResult(
             status="ok",
             raw_dataset_urn=str(raw_urn),
             document_urn=document_urn,
-            lineage_edges=edges,
-            lineage_targets=targets,
         )
 
     # -- step 2: register the raw upload ------------------------------------
@@ -339,8 +352,9 @@ class DataHubImportPublisher:
                     )
                     or "- (no columns were mapped)"
                 )
-                + "\n\nColumn-level lineage from here into the canonical tables is "
-                "recorded on this entity."
+                + "\n\nLineage into the canonical tables runs through this job's "
+                "generated transform, "
+                f"`{import_transform_job_urn(tenant_guid, job_guid)}`."
             ),
             subtype="Upload",
             domain=DOMAIN_INVENTORY,
@@ -379,36 +393,6 @@ class DataHubImportPublisher:
             )
         except Exception:  # noqa: BLE001 - cosmetic only, never worth failing over
             logger.warning("Could not register corpuser %s", urn, exc_info=True)
-
-    # -- step 8: column-level lineage ---------------------------------------
-
-    def _write_column_lineage(
-        self, raw_urn: str, mapping: dict[str, str | None]
-    ) -> tuple[int, list[str]]:
-        """One `add_lineage` call per canonical target, carrying its column map.
-
-        `column_lineage` takes `{downstream_column: [upstream_column, ...]}` — the
-        direction reads backwards, which is exactly the mistake worth not making:
-        the key is the canonical field, the value is the raw spreadsheet column.
-        """
-        by_table: dict[str, dict[str, list[str]]] = {}
-        for raw_column, canonical_field in mapping.items():
-            destination = CANONICAL_TARGETS.get(canonical_field or "")
-            if destination is None:
-                continue
-            by_table.setdefault(destination.table, {})[destination.field] = [raw_column]
-
-        edges = 0
-        targets: list[str] = []
-        for table, column_lineage in sorted(by_table.items()):
-            self.client.lineage.add_lineage(
-                upstream=raw_urn,
-                downstream=str(dataset_urn(table)),
-                column_lineage=column_lineage,
-            )
-            edges += len(column_lineage)
-            targets.append(table)
-        return edges, targets
 
     # -- step 8: findings document ------------------------------------------
 

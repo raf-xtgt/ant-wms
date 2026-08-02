@@ -16,6 +16,8 @@ import uuid
 
 from datahub.metadata.urns import (
     CorpUserUrn,
+    DataFlowUrn,
+    DataJobUrn,
     DatasetUrn,
     DomainUrn,
     OwnershipTypeUrn,
@@ -47,6 +49,17 @@ RAW_UPLOAD_PLATFORM = "file"
 # created on first write, queried by the Putaway Planner's tag-read and by the
 # Market Trend Analyst's tag-write.
 SKU_PLATFORM = "ant-wms-sku"
+
+# The orchestrator every agent-authored *process* entity hangs off — data flows
+# and data jobs, not datasets (agent_specifications.md §3). Keeping agent
+# processes off `postgres`/`file` is what makes the lineage graph readable: a
+# transform node is visibly a different kind of thing from the datasets it sits
+# between.
+AGENT_FLOW_PLATFORM = "ant-wms-agent"
+
+# The one flow the inventory import's generated transforms belong to. Static —
+# every import job is a *job* inside this flow, not a flow of its own.
+IMPORT_FLOW_NAME = "ant-wms-data-import"
 
 # ---------------------------------------------------------------------------
 # Domains (agent_specifications.md §1.3)
@@ -106,6 +119,35 @@ def raw_upload_dataset_urn(
 def raw_upload_search_prefix(tenant_guid: uuid.UUID | str) -> str:
     """The name prefix every one of a tenant's raw uploads shares."""
     return f"raw_upload.{tenant_guid}."
+
+
+def import_flow_urn() -> DataFlowUrn:
+    """The single flow every generated import transform is a job inside."""
+    return DataFlowUrn(
+        orchestrator=AGENT_FLOW_PLATFORM, flow_id=IMPORT_FLOW_NAME, cluster=ENV
+    )
+
+
+def import_transform_job_name(
+    tenant_guid: uuid.UUID | str, job_guid: uuid.UUID | str
+) -> str:
+    """`transform-<tenant>-<job_guid>`, per agent_specifications.md §3 step 3."""
+    return f"transform-{tenant_guid}-{job_guid}"
+
+
+def import_transform_job_urn(
+    tenant_guid: uuid.UUID | str, job_guid: uuid.UUID | str
+) -> DataJobUrn:
+    """The deterministic process-entity URN for one import job's transform.
+
+    Derived from (tenant, job) like every other URN here, so re-committing a job
+    updates the same process node rather than adding a second one — and so code
+    that only writes *around* the process entity (the findings document, say) can
+    name it without having built it.
+    """
+    return DataJobUrn(
+        flow=import_flow_urn(), job_id=import_transform_job_name(tenant_guid, job_guid)
+    )
 
 
 def sku_dataset_urn(tenant_guid: uuid.UUID | str, sku: str) -> DatasetUrn:

@@ -18,6 +18,14 @@ from app.schemas.app_nwms_data_import_job_schema import (
     DataImportJobCreate,
     DataImportJobUpdate,
 )
+from app.services.datahub_codegen_publisher import (
+    SCRIPT_CONTENT_TYPE,
+    CodegenResult,
+    DataHubCodegenPublisher,
+    confirmed_confidence_scores,
+    render_transform_script,
+    script_object_path,
+)
 from app.services.datahub_import_publisher import DataHubImportPublisher, PublishResult
 from app.services.file_row_streaming import (
     CONTENT_TYPES,
@@ -184,12 +192,14 @@ class DataImportJobService:
         db: AsyncSession,
         storage: StorageService | None = None,
         datahub: DataHubImportPublisher | None = None,
+        codegen: DataHubCodegenPublisher | None = None,
     ) -> None:
         self.db = db
         self.storage = storage or StorageService()
         # Constructed eagerly but connects lazily — building it here is what lets
         # a test inject a fake client without patching module globals.
         self.datahub = datahub or DataHubImportPublisher()
+        self.codegen = codegen or DataHubCodegenPublisher()
 
     # -- CRUD ---------------------------------------------------------------
 
@@ -434,8 +444,9 @@ class DataImportJobService:
 
         Stock with a valid `location_code` lands placed; everything else lands
         unlocated with a putaway task, as before. Once Postgres has committed, the
-        same import is published to DataHub (raw upload entity, column-level
-        lineage, findings document, ownership) — see `_publish_to_datahub`.
+        same import is published to DataHub (raw upload entity, findings document,
+        ownership, and the generated transform that carries the column-level
+        lineage) — see `_publish_to_datahub`.
         """
         job = await self.get_by_guid(job_guid, tenant_guid)
         if job is None:
@@ -547,6 +558,13 @@ class DataImportJobService:
         outage becomes a recorded `status: "failed"` on the job, never an
         exception the router turns into a 5xx for an import that actually
         succeeded. The SDK is `requests`-based, hence the thread.
+
+        Two writes happen here, in order: the raw upload entity and its findings
+        document, then the code-generation step (agent_specifications.md §3) —
+        the generated script, the transform's process entity, and the lineage
+        routed through it. They fail independently, because "the upload is
+        catalogued but the transform is not" is a different repair from either
+        one failing alone.
         """
         try:
             result = await asyncio.to_thread(
@@ -565,10 +583,26 @@ class DataImportJobService:
             logger.exception("DataHub publish failed for import job %s", job.guid)
             result = PublishResult(status="failed", error=f"{type(exc).__name__}: {exc}")
 
+        codegen = await self._publish_generated_transform(
+            job=job,
+            tenant_guid=tenant_guid,
+            mapping=mapping,
+            findings=findings,
+            counters=counters,
+            approver_label=approver_label,
+        )
+        # The process entity is what carries the lineage now, so the edge counts
+        # the wizard reports come from that step rather than from publish_import.
+        result.lineage_edges = codegen.lineage_edges
+        result.lineage_targets = codegen.lineage_targets
+        result.codegen = codegen.as_findings()
+
         # Recording the outcome is itself best-effort: a second failure here must
         # not undo the first commit either.
         try:
             job.raw_dataset_urn = result.raw_dataset_urn or job.raw_dataset_urn
+            job.generated_script_path = codegen.script_path or job.generated_script_path
+            job.process_urn = codegen.process_urn or job.process_urn
             job.validation_findings = {**findings, "datahub": result.as_findings()}
             await self.db.commit()
         except Exception:  # noqa: BLE001
@@ -578,6 +612,63 @@ class DataImportJobService:
             await self.db.rollback()
 
         return result
+
+    async def _publish_generated_transform(
+        self,
+        *,
+        job: DataImportJob,
+        tenant_guid: uuid.UUID,
+        mapping: dict[str, str | None],
+        findings: dict,
+        counters: dict,
+        approver_label: str | None,
+    ) -> CodegenResult:
+        """Generate the transform script, store it, and register its process entity.
+
+        Three steps that can each fail: rendering (pure, so effectively cannot),
+        the storage upload, and the DataHub write. They share one `try` because
+        the result carries whatever got as far as succeeding — a stored script
+        with no process entity still has its path recorded on the job, which is
+        what makes the failure recoverable rather than just visible.
+        """
+        label = approver_label or "the confirming user"
+        script_path: str | None = None
+        try:
+            script = render_transform_script(
+                tenant_guid=tenant_guid,
+                job_guid=job.guid,
+                filename=job.filename,
+                mapping=mapping,
+                findings=findings,
+                counters=counters,
+                approver_label=label,
+            )
+            path = script_object_path(tenant_guid, job.guid)
+            await self.storage.upload(path, script.encode("utf-8"), SCRIPT_CONTENT_TYPE)
+            script_path = path
+
+            return await asyncio.to_thread(
+                self.codegen.publish_process,
+                tenant_guid=tenant_guid,
+                job_guid=job.guid,
+                filename=job.filename,
+                mapping=mapping,
+                script_path=path,
+                confidence_scores=confirmed_confidence_scores(mapping),
+                findings=findings,
+                counters=counters,
+                approver_label=label,
+            )
+        except Exception as exc:  # noqa: BLE001 - deliberately broad, see docstring
+            logger.exception(
+                "Code generation / process registration failed for import job %s",
+                job.guid,
+            )
+            return CodegenResult(
+                status="failed",
+                script_path=script_path,
+                error=f"{type(exc).__name__}: {exc}",
+            )
 
     async def _location_guids_by_code(self, tenant_guid: uuid.UUID) -> dict[str, uuid.UUID]:
         """Every active bin code for the tenant, mapped to its guid.
