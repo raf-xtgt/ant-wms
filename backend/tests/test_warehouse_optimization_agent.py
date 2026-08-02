@@ -21,6 +21,13 @@ Three categories:
 4. Full cycle via HTTP endpoint (mocks LLM, uses fake DataHub):
    - Trusted + mis-slotted → shuffle task created
    - Stale → skipped, no task
+   - One decision process entity written per task (§7, at its real call site)
+
+5. Decision Provenance extension (agent_specifications.md §7):
+   - One DataJob per task, under its own flow — not code generation's
+   - The classified SKU entity is its only inlet
+   - Terminal: no output dataset at all
+   - Custom properties carry the whole scoring breakdown, and no script_path
 """
 
 import uuid
@@ -638,3 +645,185 @@ class TestFullCycleIntegration:
         assert result["tasks_created"] == 0
         # LLM should not have been called for stale SKUs
         mock_narrate.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_cycle_writes_one_decision_process_per_task(
+        self, client: AsyncClient, fake_datahub, setup_warehouse_with_misslotted_stock
+    ):
+        """The Decision Provenance extension (§7) at its real call site.
+
+        Lives here rather than beside the other §7 tests because it needs this
+        class's mis-slotted-stock fixture — what's under test is that the cycle
+        writes the entity once per task, not the entity's shape (see
+        TestDecisionProvenance for that).
+        """
+        data = setup_warehouse_with_misslotted_stock
+        with patch(
+            "app.agents.warehouse_optimization.narrate_reslot.generate_rationale",
+            new_callable=AsyncMock,
+            return_value="Hot product needs prime zone placement.",
+        ):
+            resp = await client.post(
+                "/api/nwms/agents/warehouse-optimization/run",
+                headers=data["headers"],
+                timeout=30.0,
+            )
+
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["tasks_created"] == 1
+        task = result["tasks"][0]
+        assert task["datahub_process"] == "ok"
+
+        jobs = fake_datahub.upserted_of_type("DataJob")
+        assert len(jobs) == 1
+        job = jobs[0]
+
+        assert job.custom_properties["shuffle_task_guid"] == task["task_guid"]
+        assert job.custom_properties["from_location"] == "FAR-01"
+        assert job.custom_properties["to_location"] == "CLOSE-01"
+
+        aspect = _input_output_aspect(job)
+        assert list(aspect.outputDatasets) == []
+        sku_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:ant-wms-sku,"
+            f"{data['tenant_guid']}.OPT-HOT,PROD)"
+        )
+        assert list(aspect.inputDatasets) == [sku_urn]
+
+
+
+# ---------------------------------------------------------------------------
+# 5. Decision Provenance extension (agent_specifications.md §7)
+# ---------------------------------------------------------------------------
+
+
+def _input_output_aspect(job):
+    """The dataJobInputOutput aspect the SDK would actually emit for this job.
+
+    Asserting on the emitted aspect rather than on the `DataJob` object's own
+    `inlets`/`outlets` accessors is the point: "terminal" is a claim about what
+    lands in DataHub, and an object that merely never had outlets set could still
+    emit something other than an empty `outputDatasets`.
+    """
+    from datahub.metadata.schema_classes import DataJobInputOutputClass
+
+    for mcp in job.as_mcps():
+        if isinstance(mcp.aspect, DataJobInputOutputClass):
+            return mcp.aspect
+    return None
+
+
+class TestDecisionProvenance:
+    """The terminal process entity written next to each shuffle task."""
+
+    TENANT = "11111111-1111-1111-1111-111111111111"
+    TASK = "22222222-2222-2222-2222-222222222222"
+
+    def _publish(self, client, **overrides):
+        publisher = DataHubOptimizationPublisher(client=client)
+        kwargs = {
+            "tenant_guid": self.TENANT,
+            "task_guid": self.TASK,
+            "sku": "SKU-A",
+            "from_location_code": "FAR-01",
+            "to_location_code": "CLOSE-01",
+            "from_pick_path_cost": 24.0,
+            "to_pick_path_cost": 3.5,
+            "demand_tag": "trending-up",
+            "consolidation_bonus_applied": True,
+            "priority": "high",
+        }
+        kwargs.update(overrides)
+        return publisher.publish_decision_process(**kwargs)
+
+    def test_writes_one_job_under_its_own_flow(self):
+        """One DataJob, one DataFlow, and the flow is *not* code generation's."""
+        from app.agents.datahub_client import decision_process_job_urn
+
+        fake_client = FakeDataHubClient()
+        result = self._publish(fake_client)
+
+        assert result.status == "ok"
+
+        jobs = fake_client.upserted_of_type("DataJob")
+        assert len(jobs) == 1
+        assert str(jobs[0].urn) == str(
+            decision_process_job_urn(self.TENANT, self.TASK)
+        )
+        assert f"reslot-decision-{self.TENANT}-{self.TASK}" in str(jobs[0].urn)
+
+        flows = fake_client.upserted_of_type("DataFlow")
+        assert len(flows) == 1
+        assert "ant-wms-warehouse-optimization" in str(flows[0].urn)
+        # The distinction §7's comparison table draws: a separate pipeline from
+        # the Data Engineer Agent's transform scripts, not the same bucket.
+        assert "ant-wms-data-import" not in str(flows[0].urn)
+        assert "ant-wms-data-import" not in str(jobs[0].urn)
+
+    def test_sku_entity_is_the_only_inlet(self):
+        from app.agents.datahub_client import sku_dataset_urn
+
+        fake_client = FakeDataHubClient()
+        self._publish(fake_client)
+
+        job = fake_client.upserted_of_type("DataJob")[0]
+        aspect = _input_output_aspect(job)
+        assert aspect is not None
+        assert list(aspect.inputDatasets) == [
+            str(sku_dataset_urn(self.TENANT, "SKU-A"))
+        ]
+
+    def test_is_terminal_no_output_dataset(self):
+        """§7 step 3: no output dataset at all, not even a placeholder."""
+        fake_client = FakeDataHubClient()
+        self._publish(fake_client)
+
+        job = fake_client.upserted_of_type("DataJob")[0]
+        aspect = _input_output_aspect(job)
+        assert list(aspect.outputDatasets) == []
+        assert not aspect.outputDatasetEdges
+        assert not aspect.outputDatasetFields
+
+    def test_custom_properties_are_the_scoring_breakdown(self):
+        from app.agents.datahub_client import ACTOR_OPTIMIZATION
+
+        fake_client = FakeDataHubClient()
+        self._publish(fake_client)
+
+        props = fake_client.upserted_of_type("DataJob")[0].custom_properties
+        assert props["shuffle_task_guid"] == self.TASK
+        assert props["generated_by"] == str(ACTOR_OPTIMIZATION)
+        assert props["from_location"] == "FAR-01"
+        assert props["to_location"] == "CLOSE-01"
+        assert props["from_pick_path_cost"] == "24.00"
+        assert props["to_pick_path_cost"] == "3.50"
+        assert props["demand_tag_bias"] == "trending-up"
+        assert props["consolidation_bonus_applied"] == "True"
+        assert props["priority"] == "high"
+        assert "generated_at" in props
+
+    def test_no_script_path_property(self):
+        """The absence is load-bearing — a decision has no re-runnable artifact."""
+        fake_client = FakeDataHubClient()
+        self._publish(fake_client)
+
+        props = fake_client.upserted_of_type("DataJob")[0].custom_properties
+        assert "script_path" not in props
+
+    def test_untagged_sku_records_demand_bias_as_none(self):
+        fake_client = FakeDataHubClient()
+        self._publish(fake_client, demand_tag=None, consolidation_bonus_applied=False)
+
+        props = fake_client.upserted_of_type("DataJob")[0].custom_properties
+        assert props["demand_tag_bias"] == "none"
+        assert props["consolidation_bonus_applied"] == "False"
+
+    def test_gms_outage_is_reported_not_raised(self):
+        """A catalog outage must not surface as an exception to the caller —
+        the shuffle task is already committed in Postgres by this point."""
+        from tests.fake_datahub import ExplodingDataHubClient
+
+        result = self._publish(ExplodingDataHubClient())
+        assert result.status == "failed"
+        assert "ConnectionError" in result.error

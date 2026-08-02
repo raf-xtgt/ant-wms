@@ -10,7 +10,11 @@ Responsibilities:
    timestamp.
 4. **Write reslot-candidate tag** — add (not replace) to the SKU entity.
 5. **Write rationale document** — keyed by shuffle-task GUID (not SKU).
-6. **Clear reslot-candidate / apply reslot-resolved** — on task completion.
+6. **Write decision process entity** — the Decision Provenance extension
+   (agent_specifications.md §7): a terminal `DataJob` carrying the scoring
+   breakdown, with the classified SKU entity as its only input and no output
+   dataset at all.
+7. **Clear reslot-candidate / apply reslot-resolved** — on task completion.
 
 Mirrors datahub_putaway_publisher.py and datahub_trend_publisher.py structure.
 """
@@ -21,19 +25,25 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
 from app.agents.datahub_client import (
     ACTOR_OPTIMIZATION,
+    AGENT_FLOW_PLATFORM,
+    DECISION_FLOW_NAME,
     DOMAIN_WAREHOUSE_OPS,
+    ENV,
     OWNERSHIP_TYPE_AI_AGENT,
     SKU_PLATFORM,
     build_client,
     dataset_urn,
+    decision_process_job_name,
     sku_dataset_urn,
 )
 
 if TYPE_CHECKING:
+    from datahub.sdk import DataFlow
     from datahub.sdk.main_client import DataHubClient
 
 logger = logging.getLogger(__name__)
@@ -447,6 +457,131 @@ class DataHubOptimizationPublisher:
 
         document_urn = f"urn:li:document:{doc_id}"
         return OptimizationPublishResult(status="ok", tag_written=True, document_urn=document_urn)
+
+    # ------------------------------------------------------------------
+    # Write: the decision as a terminal process entity (§7)
+    # ------------------------------------------------------------------
+
+    def publish_decision_process(
+        self,
+        *,
+        tenant_guid: uuid.UUID | str,
+        task_guid: uuid.UUID | str,
+        sku: str,
+        from_location_code: str,
+        to_location_code: str,
+        from_pick_path_cost: float,
+        to_pick_path_cost: float,
+        demand_tag: str | None,
+        consolidation_bonus_applied: bool,
+        priority: str,
+    ) -> OptimizationPublishResult:
+        """Register this shuffle recommendation as a process entity (§7).
+
+        The classified SKU entity is the process node's *only* input, and there
+        is deliberately no output dataset — this is a terminal node. A shuffle
+        task is a transient Postgres row cleared on completion, not a queryable
+        dataset worth minting a permanent entity for, and the custom properties
+        below already carry everything a downstream entity would have shown.
+
+        Note what this is *not*, versus the Data Engineer Agent's code-generation
+        process entity (§3): there is no `script_path`, because a scored decision
+        has no re-runnable artifact behind it — the entity's own properties are
+        the artifact. The absence of that key is load-bearing, not an oversight.
+
+        Nothing else ever writes to this URN (it's minted per shuffle task), so
+        unlike the SKU-entity writes above it needs no owner/domain merge.
+        """
+        from datahub.sdk import DataFlow, DataJob
+
+        sku_urn = sku_dataset_urn(tenant_guid, sku)
+
+        try:
+            flow = self._upsert_decision_flow()
+            job = DataJob(
+                name=decision_process_job_name(tenant_guid, task_guid),
+                flow=flow,
+                display_name=f"Reslot decision — {sku}: {from_location_code} → {to_location_code}",
+                description=(
+                    f"Scored reslot decision for `{sku}`, moving it from "
+                    f"`{from_location_code}` (pick-path-cost {from_pick_path_cost:.1f}) "
+                    f"to `{to_location_code}` (pick-path-cost {to_pick_path_cost:.1f}).\n\n"
+                    f"Demand-tag bias applied: {demand_tag or 'none'}. "
+                    f"Consolidation bonus applied: "
+                    f"{'yes' if consolidation_bonus_applied else 'no'}. "
+                    f"Priority: {priority}.\n\n"
+                    f"Produced shuffle task `{task_guid}`. A one-time decision, not a "
+                    "re-runnable transform — this node has no output dataset."
+                ),
+                subtype="Decision",
+                domain=DOMAIN_WAREHOUSE_OPS,
+                owners=[(ACTOR_OPTIMIZATION, OWNERSHIP_TYPE_AI_AGENT)],
+                # The classified SKU entity in, nothing out. `outlets` is omitted
+                # rather than passed as `[]` — both emit the same aspect, but
+                # omitting it is the honest way to write "no output dataset",
+                # and reads as a deliberate contrast against §3's explicit
+                # `outlets=[...]` when the two are put side by side.
+                inlets=[sku_urn],
+                # This *is* the scoring breakdown §7 step 2 asks for. Every input
+                # behind the decision is already a scalar, so there's no second
+                # `scoring_breakdown` JSON blob to assemble — nesting them would
+                # only make them unreadable in DataHub's Properties tab.
+                custom_properties={
+                    "generated_by": str(ACTOR_OPTIMIZATION),
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                    "shuffle_task_guid": str(task_guid),
+                    "from_location": from_location_code,
+                    "to_location": to_location_code,
+                    "from_pick_path_cost": f"{from_pick_path_cost:.2f}",
+                    "to_pick_path_cost": f"{to_pick_path_cost:.2f}",
+                    "demand_tag_bias": demand_tag or "none",
+                    "consolidation_bonus_applied": str(consolidation_bonus_applied),
+                    "priority": priority,
+                },
+            )
+            self.client.entities.upsert(job)
+        except Exception as exc:
+            logger.warning(
+                "Failed to publish decision process for task %s: %s", task_guid, exc
+            )
+            return OptimizationPublishResult(
+                status="failed", error=f"{type(exc).__name__}: {exc}"
+            )
+
+        logger.info(
+            "Registered reslot decision process %s (terminal, one inlet: %s)",
+            job.urn,
+            sku_urn,
+        )
+        return OptimizationPublishResult(status="ok")
+
+    def _upsert_decision_flow(self) -> "DataFlow":
+        """One flow for every reslot decision, ever — same URN, static properties.
+
+        Re-upserting it per task is cheap and idempotent (same reasoning as the
+        code-generation extension's `_upsert_flow`), and it means the flow exists
+        even on a DataHub that never ran the bootstrap script.
+        """
+        from datahub.sdk import DataFlow
+
+        flow = DataFlow(
+            platform=AGENT_FLOW_PLATFORM,
+            name=DECISION_FLOW_NAME,
+            env=ENV,
+            display_name="Ant WMS warehouse optimization",
+            description=(
+                "The Warehouse Optimization Agent's reslot decisions. Each shuffle "
+                "task is one job inside this flow, carrying the scoring breakdown "
+                "behind that decision and sitting downstream of the classified SKU "
+                "entity that justified it. Terminal by design — a decision produces "
+                "a Postgres row, not a dataset."
+            ),
+            subtype="Pipeline",
+            domain=DOMAIN_WAREHOUSE_OPS,
+            owners=[(ACTOR_OPTIMIZATION, OWNERSHIP_TYPE_AI_AGENT)],
+        )
+        self.client.entities.upsert(flow)
+        return flow
 
     # ------------------------------------------------------------------
     # Completion: clear reslot-candidate, apply reslot-resolved, then clear it

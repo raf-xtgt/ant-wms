@@ -129,6 +129,7 @@ class OptimizationTaskResponse(BaseModel):
     reason: str
     datahub_tag: str
     datahub_doc: str
+    datahub_process: str
 
 
 class WarehouseOptimizationCycleResponse(BaseModel):

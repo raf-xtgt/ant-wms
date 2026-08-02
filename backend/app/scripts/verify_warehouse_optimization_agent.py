@@ -15,6 +15,14 @@ What it proves (agent_specifications.md §6, "Definition of done"):
   assertion was reported FAILING *after* that timestamp → agent skips this SKU
   and generates no shuffle task, while still processing scenario 1's SKU normally.
 
+  Scenario 3 (agent_specifications.md §7, Decision Provenance): scenario 1's
+  shuffle task also produced a process entity, and that entity is genuinely
+  terminal — read back off the real server, its dataJobInputOutput aspect has an
+  empty outputDatasets, and a DOWNSTREAM lineage walk from the classified SKU
+  reaches it and stops. This one has to be checked live: it is an assumption
+  about how GMS traverses a job with no outlets, not about our own code, and the
+  fake client cannot falsify it.
+
   Cleanup: Resets the assertion to FAILING (matching Log-2's bootstrap invariant).
 """
 
@@ -32,6 +40,10 @@ from httpx import ASGITransport, AsyncClient
 from app.agents.datahub_client import build_client, dataset_urn, sku_dataset_urn
 from app.config import settings
 
+# Same convention as verify_code_generation.py — the GMS URL the SDK talks to is
+# not the URL a human opens, so the printed links are built from the UI's.
+DATAHUB_UI = "http://localhost:9002"
+
 
 def rule(text: str = "") -> None:
     print()
@@ -39,6 +51,157 @@ def rule(text: str = "") -> None:
     if text:
         print(text)
         print("=" * 78)
+
+
+async def verify_decision_provenance(
+    *,
+    dh_client,
+    tenant_guid: str,
+    task_guid: str,
+    sku: str,
+) -> bool:
+    """Prove the §7 process entity is genuinely terminal, against the real server.
+
+    Everything else in this script is checkable against the fake client in the
+    test suite; this is not. "A DataJob with no outlets is a terminal node in
+    DataHub's own lineage traversal" is an assumption about GMS's behaviour, not
+    about our code, and SDK-shape assumptions of exactly that kind have produced
+    real bugs in the earlier agents here. So it gets read back off the server:
+
+      1. the dataJobInputOutput aspect really has `outputDatasets == []`;
+      2. walking DOWNSTREAM from the classified SKU entity reaches the decision
+         node and then stops — no second hop.
+    """
+    from datahub.metadata.schema_classes import DataJobInputOutputClass
+
+    from app.agents.datahub_client import decision_process_job_urn
+
+    ok = True
+    job_urn = str(decision_process_job_urn(tenant_guid, task_guid))
+    sku_urn = str(sku_dataset_urn(tenant_guid, sku))
+    print(f"  Decision node: {job_urn}")
+
+    # -- (a) the aspect, read straight back off GMS ------------------------
+    io_aspect = dh_client._graph.get_aspect(job_urn, DataJobInputOutputClass)
+    if io_aspect is None:
+        print("  ✗ the decision node has no dataJobInputOutput aspect")
+        return False
+
+    print(f"  inputs  ({len(io_aspect.inputDatasets)}): "
+          f"{', '.join(io_aspect.inputDatasets) or '(none)'}")
+    print(f"  outputs ({len(io_aspect.outputDatasets)}): "
+          f"{', '.join(io_aspect.outputDatasets) or '(none)'}")
+
+    if list(io_aspect.inputDatasets) != [sku_urn]:
+        print(f"  ✗ expected exactly one input, the classified SKU: {sku_urn}")
+        ok = False
+    else:
+        print("  ✓ the classified SKU entity is the only input")
+
+    if list(io_aspect.outputDatasets):
+        print("  ✗ expected no output datasets — this node is meant to be terminal")
+        ok = False
+    else:
+        print("  ✓ outputDatasets == [] — terminal, as §7 step 3 requires")
+
+    # -- (b) the properties: the scoring breakdown, and no script_path -----
+    from datahub.metadata.schema_classes import DataJobInfoClass
+
+    info = dh_client._graph.get_aspect(job_urn, DataJobInfoClass)
+    if info is None:
+        print("  ✗ the decision node has no dataJobInfo aspect")
+        return False
+
+    properties = info.customProperties or {}
+    print("\n  scoring breakdown on the entity:")
+    for key in (
+        "from_location", "to_location", "from_pick_path_cost", "to_pick_path_cost",
+        "demand_tag_bias", "consolidation_bonus_applied", "priority",
+        "shuffle_task_guid",
+    ):
+        print(f"    {key + ':':<30}{properties.get(key)}")
+        if properties.get(key) is None:
+            print(f"  ✗ missing property: {key}")
+            ok = False
+
+    if properties.get("shuffle_task_guid") != task_guid:
+        print(f"  ✗ shuffle_task_guid should be {task_guid}")
+        ok = False
+
+    # The absence is the point — a scored decision has no re-runnable script,
+    # which is what separates this node from §3's transform (§7's table).
+    if "script_path" in properties:
+        print(f"  ✗ script_path should not exist here: {properties['script_path']}")
+        ok = False
+    else:
+        print("  ✓ no script_path property — as §7's comparison table requires")
+
+    # -- (c) the lineage walk, downstream from the SKU --------------------
+    # `skipCache: true` is not optional here, and the reason is worth writing
+    # down. GMS caches searchAcrossLineage results per (urn, direction, flags,
+    # paging) key. The graph index lags the aspect write by a few seconds, so a
+    # query issued in that window computes an *empty* downstream set — and then
+    # serves that empty answer from cache long after the edge is live. A retry
+    # loop makes this worse rather than better: each retry re-reads the poisoned
+    # key. Skipping the cache is what makes the retry below actually re-compute.
+    query = """
+    query($urn: String!) {
+      searchAcrossLineage(
+        input: {urn: $urn, direction: DOWNSTREAM, query: "*", start: 0, count: 20,
+                types: [DATASET, DATA_JOB], searchFlags: {skipCache: true}}
+      ) { searchResults { degree entity { urn type } } }
+    }
+    """
+    results = []
+    for attempt in range(1, 7):
+        raw = dh_client._graph.execute_graphql(query, variables={"urn": sku_urn})
+        results = (raw.get("searchAcrossLineage") or {}).get("searchResults") or []
+        if any(item["entity"]["urn"] == job_urn for item in results):
+            break
+        print(f"  (lineage index not caught up yet, attempt {attempt}/6)")
+        await asyncio.sleep(5)
+
+    print(f"\n  downstream of the classified SKU ({sku}), by degree:")
+    for item in sorted(results, key=lambda r: r["degree"]):
+        print(f"    degree {item['degree']}: {item['entity']['type']:<10} "
+              f"{item['entity']['urn']}")
+    if not results:
+        print("    (nothing)")
+
+    by_urn = {item["entity"]["urn"]: item["degree"] for item in results}
+    if by_urn.get(job_urn) != 1:
+        print(f"  ✗ the decision node is not the SKU's first downstream hop "
+              f"(got degree {by_urn.get(job_urn)})")
+        ok = False
+    else:
+        print("  ✓ the decision node is the SKU's first downstream hop")
+
+    # The real claim: terminal means the traversal stops here. Anything else
+    # downstream of the SKU would mean the node has an outlet we didn't intend.
+    if len(results) != 1:
+        others = [urn for urn in by_urn if urn != job_urn]
+        print(f"  ✗ expected the decision node to be the *only* downstream result; "
+              f"also found: {others}")
+        ok = False
+    else:
+        print("  ✓ it is the only downstream result — the chain genuinely ends here")
+
+    # Said the other way round, from the node itself: nothing hangs off it. The
+    # empty outputDatasets in (a) is what we *wrote*; this is DataHub's own
+    # traversal agreeing, which is the assumption actually worth proving.
+    raw = dh_client._graph.execute_graphql(query, variables={"urn": job_urn})
+    onward = (raw.get("searchAcrossLineage") or {}).get("searchResults") or []
+    if onward:
+        print(f"  ✗ the decision node has downstream entities of its own: "
+              f"{[i['entity']['urn'] for i in onward]}")
+        ok = False
+    else:
+        print("  ✓ nothing downstream of the decision node — terminal in DataHub's "
+              "own traversal, not just in the aspect we wrote")
+
+    print(f"\n  UI: {DATAHUB_UI}/tasks/{job_urn}/Properties")
+    print(f"      {DATAHUB_UI}/dataset/{sku_urn}/Lineage")
+    return ok
 
 
 async def main() -> int:
@@ -312,7 +475,8 @@ async def main() -> int:
                 print(f"    {t['sku']}: {t['from_location']} → {t['to_location']} "
                       f"(qty={t['quantity']}, priority={t['priority']})")
                 print(f"      Reason: {t['reason']}")
-                print(f"      DataHub: tag={t['datahub_tag']}, doc={t['datahub_doc']}")
+                print(f"      DataHub: tag={t['datahub_tag']}, doc={t['datahub_doc']}, "
+                      f"process={t['datahub_process']}")
 
         if result["errors"]:
             print(f"\n  ⚠ Errors: {result['errors']}")
@@ -347,6 +511,22 @@ async def main() -> int:
         print(f"  ✓ stale_skipped_count = {result['stale_skipped_count']}")
 
         # ==================================================================
+        # SCENARIO 3 — the Decision Provenance process entity (§7)
+        # ==================================================================
+        rule("DECISION PROVENANCE (§7) — the terminal process node")
+
+        if trusted_tasks:
+            provenance_ok = await verify_decision_provenance(
+                dh_client=dh_client,
+                tenant_guid=tenant_guid,
+                task_guid=trusted_tasks[0]["task_guid"],
+                sku=trusted_sku,
+            )
+        else:
+            print("  ⚠ No trusted task was generated — nothing to check here.")
+            provenance_ok = False
+
+        # ==================================================================
         # CLEANUP — reset assertion to FAILING (Log-2 invariant)
         # ==================================================================
         rule("CLEANUP")
@@ -361,6 +541,12 @@ async def main() -> int:
             print("  ✓ Assertion reset to FAILING")
         except Exception as exc:
             print(f"  ⚠ Could not reset assertion: {exc}")
+
+        if not provenance_ok:
+            print("\n" + "=" * 78)
+            print("VERIFICATION FAILED — see the Decision Provenance section above")
+            print("=" * 78)
+            return 1
 
         print("\n" + "=" * 78)
         print("VERIFICATION COMPLETE — all checks passed")

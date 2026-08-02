@@ -280,6 +280,28 @@ async def _process_location(
     if doc_result.status == "failed":
         result.errors.append(f"Doc write failed for {product.sku}: {doc_result.error}")
 
+    # The Decision Provenance extension (agent_specifications.md §7): the same
+    # decision again, this time as a terminal process node hanging off the
+    # classified SKU entity, which is what closes PRD §5.3's lineage chain.
+    # Best-effort like the two writes above — a catalog outage must not undo a
+    # shuffle task Postgres has already committed.
+    process_result = publisher.publish_decision_process(
+        tenant_guid=tenant_guid,
+        task_guid=task.guid,
+        sku=product.sku,
+        from_location_code=inv_loc.location_code,
+        to_location_code=destination.location_code,
+        from_pick_path_cost=current_cost,
+        to_pick_path_cost=destination.raw_distance,
+        demand_tag=product.demand_classification,
+        consolidation_bonus_applied=destination.has_same_product,
+        priority=priority,
+    )
+    if process_result.status == "failed":
+        result.errors.append(
+            f"Decision process write failed for {product.sku}: {process_result.error}"
+        )
+
     result.tasks_created += 1
     result.tasks.append({
         "task_guid": str(task.guid),
@@ -291,4 +313,5 @@ async def _process_location(
         "reason": reason,
         "datahub_tag": tag_result.status,
         "datahub_doc": doc_result.status,
+        "datahub_process": process_result.status,
     })

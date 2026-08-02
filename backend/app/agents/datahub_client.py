@@ -61,6 +61,14 @@ AGENT_FLOW_PLATFORM = "ant-wms-agent"
 # every import job is a *job* inside this flow, not a flow of its own.
 IMPORT_FLOW_NAME = "ant-wms-data-import"
 
+# The flow the Warehouse Optimization Agent's reslot decisions belong to
+# (agent_specifications.md §7 step 1). Deliberately *not* IMPORT_FLOW_NAME even
+# though both hang off AGENT_FLOW_PLATFORM: a scored one-time decision and a
+# re-runnable transform script are different kinds of process node, and keeping
+# them in separate flows is what makes DataHub's job browser show two named
+# pipelines rather than one undifferentiated bucket of "process entities".
+DECISION_FLOW_NAME = "ant-wms-warehouse-optimization"
+
 # ---------------------------------------------------------------------------
 # Domains (agent_specifications.md §1.3)
 # ---------------------------------------------------------------------------
@@ -147,6 +155,35 @@ def import_transform_job_urn(
     """
     return DataJobUrn(
         flow=import_flow_urn(), job_id=import_transform_job_name(tenant_guid, job_guid)
+    )
+
+
+def decision_flow_urn() -> DataFlowUrn:
+    """The single flow every reslot decision is a job inside."""
+    return DataFlowUrn(
+        orchestrator=AGENT_FLOW_PLATFORM, flow_id=DECISION_FLOW_NAME, cluster=ENV
+    )
+
+
+def decision_process_job_name(
+    tenant_guid: uuid.UUID | str, shuffle_task_guid: uuid.UUID | str
+) -> str:
+    """`reslot-decision-<tenant>-<shuffle_task_guid>`, per agent_specifications.md §7 step 1."""
+    return f"reslot-decision-{tenant_guid}-{shuffle_task_guid}"
+
+
+def decision_process_job_urn(
+    tenant_guid: uuid.UUID | str, shuffle_task_guid: uuid.UUID | str
+) -> DataJobUrn:
+    """The deterministic process-entity URN for one shuffle task's decision.
+
+    Derived from (tenant, task) so nothing has to persist it — `ShuffleTask` has
+    no `process_urn` column and needs none, exactly like the rationale document's
+    URN, which is likewise re-derived on demand from the task GUID.
+    """
+    return DataJobUrn(
+        flow=decision_flow_urn(),
+        job_id=decision_process_job_name(tenant_guid, shuffle_task_guid),
     )
 
 
