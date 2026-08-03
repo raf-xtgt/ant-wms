@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from sqlalchemy import select, func, BigInteger
@@ -13,6 +14,9 @@ from app.models.app_nwms_product_model import Product
 from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
 from app.models.app_nwms_wh_layout_node_model import WhLayoutNode
 from app.schemas.app_nwms_order_schema import OrderCreate, OrderUpdate
+
+
+logger = logging.getLogger(__name__)
 
 
 ORDER_NUMBER_START = 10000
@@ -395,10 +399,75 @@ class OrderService:
         await self.db.refresh(order)
         return order
 
+    async def _decrement_inventory_for_shipped_order(self, order: Order) -> None:
+        """FR-3.9.14: reduce quantity_on_hand for every picking step's actual pick.
+
+        A picking step records product + location + quantity but no batch, while
+        app_nwms_inventory can hold several rows at the same (product, location)
+        that differ only by batch. Nothing in the pick tells us which batch left the
+        bin, so we resolve it FIFO on last_movement_date — oldest stock ships first,
+        the same inventory-aging notion used elsewhere in this system.
+
+        No commit here: the caller owns the transaction, so a failure rolls back the
+        shipment rather than leaving an order shipped with stock never reduced.
+        """
+        route_result = await self.db.execute(
+            select(PickingRoute).where(
+                PickingRoute.order_guid == order.guid,
+                PickingRoute.tenant_guid == order.tenant_guid,
+            )
+        )
+        route = route_result.scalars().first()
+        if route is None:
+            return  # Nothing was ever picked, so there is nothing to decrement.
+
+        steps_result = await self.db.execute(
+            select(PickingStep).where(
+                PickingStep.route_guid == route.guid,
+                PickingStep.tenant_guid == order.tenant_guid,
+                PickingStep.quantity_actually_picked > 0,
+            )
+        )
+
+        for step in steps_result.scalars():
+            remaining = step.quantity_actually_picked
+            inventory_result = await self.db.execute(
+                select(Inventory)
+                .where(
+                    Inventory.tenant_guid == order.tenant_guid,
+                    Inventory.product_guid == step.product_guid,
+                    Inventory.layout_node_location_guid == step.location_guid,
+                    Inventory.quantity_on_hand > 0,
+                )
+                .order_by(Inventory.last_movement_date.asc())
+            )
+
+            for inventory in inventory_result.scalars():
+                if remaining <= 0:
+                    break
+                take = min(remaining, inventory.quantity_on_hand)
+                inventory.quantity_on_hand -= take
+                inventory.last_movement_date = func.now()
+                remaining -= take
+
+            if remaining > 0:
+                # Known limitation: an order reserves no stock at creation time, so
+                # located stock can be consumed between picking and shipping in a way
+                # this model cannot reconcile. The goods have physically left — a
+                # logged discrepancy beats refusing to record the shipment.
+                logger.warning(
+                    "Order %s shipped but %d units of product %s at location %s could "
+                    "not be decremented — located stock insufficient",
+                    order.order_number,
+                    remaining,
+                    step.product_guid,
+                    step.location_guid,
+                )
+
     async def mark_shipped(
         self, order_guid: uuid.UUID, tenant_guid: uuid.UUID
     ) -> Order | None:
-        """Move a packed order to Shipped."""
+        """Move a packed order to Shipped, drawing the picked stock out of inventory."""
         order = await self.get_by_guid(order_guid, tenant_guid)
         if order is None:
             return None
@@ -410,6 +479,7 @@ class OrderService:
             )
 
         order.status = "shipped"
+        await self._decrement_inventory_for_shipped_order(order)
         await self.db.commit()
         await self.db.refresh(order)
         return order

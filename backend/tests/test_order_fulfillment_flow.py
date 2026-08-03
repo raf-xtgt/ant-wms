@@ -1,4 +1,6 @@
+import logging
 import uuid
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
@@ -527,6 +529,152 @@ async def test_mark_shipped_blocked_unless_packed(client: AsyncClient, context):
     )
     assert r.status_code == 409
     assert "pending" in r.json()["detail"]
+
+
+# --- 6. inventory decrement on shipment (FR-3.9.14) ---------------------------
+
+
+async def _pick_pack_ship(client: AsyncClient, context, order_guid: str, picks: list[int]):
+    """Drive a routed order all the way to shipped, returning the mark-shipped response."""
+    route = (
+        await client.post(
+            f"/api/nwms/orders/{order_guid}/generate-picking-route", headers=context["headers"]
+        )
+    ).json()
+    for step, qty in zip(await _steps(client, context, route["guid"]), picks):
+        picked = await client.post(
+            f"/api/nwms/picking-steps/{step['guid']}/mark-picked",
+            headers=context["headers"],
+            json={"quantity_actually_picked": qty},
+        )
+        assert picked.status_code == 200, picked.text
+
+    packed = await client.post(
+        f"/api/nwms/orders/{order_guid}/confirm-packing", headers=context["headers"]
+    )
+    assert packed.status_code == 200, packed.text
+
+    return await client.post(
+        f"/api/nwms/orders/{order_guid}/mark-shipped", headers=context["headers"]
+    )
+
+
+async def _on_hand(context, inventory_guids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """Re-read specific inventory rows through the shared session, past its cache."""
+    db: AsyncSession = context["db"]
+    db.expire_all()
+    result = await db.execute(select(Inventory).where(Inventory.guid.in_(inventory_guids)))
+    return {row.guid: row.quantity_on_hand for row in result.scalars()}
+
+
+async def _product_rollup(client: AsyncClient, context, product_guid: uuid.UUID) -> int:
+    r = await client.get(f"/api/nwms/products/{product_guid}", headers=context["headers"])
+    assert r.status_code == 200, r.text
+    return r.json()["quantity_on_hand"]
+
+
+async def _gadget_row(context) -> Inventory:
+    db: AsyncSession = context["db"]
+    result = await db.execute(
+        select(Inventory).where(
+            Inventory.product_guid == context["gadget_guid"],
+            Inventory.layout_node_location_guid == context["nearest_guid"],
+        )
+    )
+    return result.scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_shipping_decrements_the_single_batch_at_the_picked_location(
+    client: AsyncClient, context
+):
+    row = await _gadget_row(context)
+    row_guid = row.guid
+    assert row.quantity_on_hand == 80
+
+    order_guid = await _make_order(client, context, [(context["gadget_guid"], 3)])
+    shipped = await _pick_pack_ship(client, context, order_guid, [3])
+    assert shipped.status_code == 200, shipped.text
+    assert shipped.json()["status"] == "shipped"
+
+    assert (await _on_hand(context, [row_guid]))[row_guid] == 77
+    # The product-level figure is summed from inventory on read — no separate write.
+    assert await _product_rollup(client, context, context["gadget_guid"]) == 77
+
+
+@pytest.mark.asyncio
+async def test_shipping_drains_batches_fifo_by_last_movement_date(
+    client: AsyncClient, context
+):
+    """Two batches in one bin: the older one empties before the newer is touched."""
+    db: AsyncSession = context["db"]
+
+    older = await _gadget_row(context)
+    older.quantity_on_hand = 4
+    older.last_movement_date = datetime(2026, 1, 10)
+    newer = Inventory(
+        tenant_guid=context["tenant_guid"],
+        product_guid=context["gadget_guid"],
+        layout_node_location_guid=context["nearest_guid"],
+        quantity_on_hand=50,
+        last_movement_date=datetime(2026, 6, 1),
+    )
+    db.add(newer)
+    await db.commit()
+    older_guid, newer_guid = older.guid, newer.guid
+
+    order_guid = await _make_order(client, context, [(context["gadget_guid"], 10)])
+    shipped = await _pick_pack_ship(client, context, order_guid, [10])
+    assert shipped.status_code == 200, shipped.text
+
+    quantities = await _on_hand(context, [older_guid, newer_guid])
+    assert quantities[older_guid] == 0  # drained first, all 4 units
+    assert quantities[newer_guid] == 44  # absorbed the remaining 6
+    assert await _product_rollup(client, context, context["gadget_guid"]) == 44
+
+
+@pytest.mark.asyncio
+async def test_shipping_floors_at_zero_and_warns_when_located_stock_is_short(
+    client: AsyncClient, context, caplog
+):
+    """Picked more than the bin holds: log the shortfall, ship anyway, never go negative."""
+    row_guid = (await _gadget_row(context)).guid
+
+    order_guid = await _make_order(client, context, [(context["gadget_guid"], 100)])
+    with caplog.at_level(logging.WARNING, logger="app.services.app_nwms_order_service"):
+        shipped = await _pick_pack_ship(client, context, order_guid, [100])
+
+    assert shipped.status_code == 200, shipped.text
+    assert shipped.json()["status"] == "shipped"
+
+    assert (await _on_hand(context, [row_guid]))[row_guid] == 0
+    assert await _product_rollup(client, context, context["gadget_guid"]) == 0
+    assert any(
+        "could not be decremented" in record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    )
+
+
+@pytest.mark.asyncio
+async def test_shipping_an_order_that_was_never_routed_is_a_no_op(
+    client: AsyncClient, context
+):
+    row_guid = (await _gadget_row(context)).guid
+    order_guid = await _make_order(client, context, [(context["gadget_guid"], 3)])
+
+    # The unguarded PATCH is the only way to reach packed without a picking route.
+    patched = await client.patch(
+        f"/api/nwms/orders/{order_guid}", headers=context["headers"], json={"status": "packed"}
+    )
+    assert patched.status_code == 200, patched.text
+
+    shipped = await client.post(
+        f"/api/nwms/orders/{order_guid}/mark-shipped", headers=context["headers"]
+    )
+    assert shipped.status_code == 200, shipped.text
+    assert shipped.json()["status"] == "shipped"
+    assert (await _on_hand(context, [row_guid]))[row_guid] == 80
 
 
 # --- Explicitly preserved escape hatch ----------------------------------------
