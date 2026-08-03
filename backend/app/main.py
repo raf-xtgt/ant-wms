@@ -20,6 +20,8 @@ from app.routers import app_nwms_order_item_router
 from app.routers import app_nwms_picking_route_router
 from app.routers import app_nwms_picking_step_router
 from app.routers import app_nwms_entity_hdr_router
+from app.routers import app_nwms_purchase_order_router
+from app.routers import app_nwms_purchase_order_item_router
 from app.routers import app_nwms_data_import_job_router
 from app.routers import app_nwms_grn_import_job_router
 from app.routers import app_nwms_shuffle_task_router
@@ -78,6 +80,8 @@ def create_app() -> FastAPI:
 
     # Domain 7: Procurement & Trading Partners
     app.include_router(app_nwms_entity_hdr_router.router, prefix=url_prefix, tags=["entities"])
+    app.include_router(app_nwms_purchase_order_router.router, prefix=url_prefix, tags=["purchase-orders"])
+    app.include_router(app_nwms_purchase_order_item_router.router, prefix=url_prefix, tags=["purchase-order-items"])
 
     # Domain 6: Agent Activity
     app.include_router(app_nwms_data_import_job_router.router, prefix=url_prefix, tags=["data-import-jobs"])

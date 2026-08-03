@@ -50,6 +50,14 @@ RAW_UPLOAD_PLATFORM = "file"
 # Market Trend Analyst's tag-write.
 SKU_PLATFORM = "ant-wms-sku"
 
+# Individual purchase-order and goods-receipt *lines*, as opposed to the
+# table-level datasets those rows live in. On their own platform for the same
+# reason SKU_PLATFORM is: a row-scoped entity is a different kind of thing from a
+# table, and mixing per-row URNs into `postgres` would mean a search for
+# app_nwms_grn_item returned the table plus every line ever received. Both ends
+# of the §9 lineage edge live here, so the edge stays platform-consistent.
+PROCUREMENT_LINE_PLATFORM = "ant-wms-procurement-line"
+
 # The orchestrator every agent-authored *process* entity hangs off — data flows
 # and data jobs, not datasets (agent_specifications.md §3). Keeping agent
 # processes off `postgres`/`file` is what makes the lineage graph readable: a
@@ -96,6 +104,11 @@ ACTOR_PUTAWAY_PLANNER = CorpUserUrn("ant-wms-putaway-planner-agent")
 ACTOR_TREND_ANALYST = CorpUserUrn("ant-wms-market-trend-analyst")
 ACTOR_OPTIMIZATION = CorpUserUrn("ant-wms-warehouse-optimization-agent")
 ACTOR_WAREHOUSE_MANAGER = CorpUserUrn("ant-wms-warehouse-manager")
+
+# Deterministic PO-vs-GRN reconciliation (agent_specifications.md §9). An actor,
+# but pointedly not an *agent* actor: it carries a standard ownership type, never
+# OWNERSHIP_TYPE_AI_AGENT, because no LLM is involved in what it asserts.
+ACTOR_PROCUREMENT = CorpUserUrn("ant-wms-procurement-matching")
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +215,34 @@ def sku_dataset_urn(tenant_guid: uuid.UUID | str, sku: str) -> DatasetUrn:
     exist yet means "no demand tag" rather than an error.
     """
     return DatasetUrn(platform=SKU_PLATFORM, name=f"{tenant_guid}.{sku}", env=ENV)
+
+
+def purchase_order_item_dataset_urn(item_guid: uuid.UUID | str) -> DatasetUrn:
+    """The deterministic entity URN for one purchase-order line.
+
+    The upstream end of the §9 lineage edge. Keyed by the row's own GUID rather
+    than (tenant, po, product): the GUID is already globally unique, and deriving
+    the URN from it means nothing has to be persisted to find the entity again.
+    """
+    return DatasetUrn(
+        platform=PROCUREMENT_LINE_PLATFORM,
+        name=f"app_nwms_purchase_order_item.{item_guid}",
+        env=ENV,
+    )
+
+
+def grn_item_dataset_urn(item_guid: uuid.UUID | str) -> DatasetUrn:
+    """The deterministic entity URN for one goods-receipt line.
+
+    The downstream end of the §9 lineage edge. Same platform and same
+    `<table>.<guid>` shape as the PO-line URN above, so the edge reads as one
+    coherent hop rather than two unrelated naming schemes bolted together.
+    """
+    return DatasetUrn(
+        platform=PROCUREMENT_LINE_PLATFORM,
+        name=f"app_nwms_grn_item.{item_guid}",
+        env=ENV,
+    )
 
 
 # ---------------------------------------------------------------------------

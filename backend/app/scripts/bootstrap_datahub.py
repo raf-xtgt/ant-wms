@@ -11,12 +11,12 @@ Run it from the backend directory with the venv active::
 Phases (each independently idempotent, in dependency order):
 
     1A  domains                 4 domains
-    1B  glossary                1 node + 7 terms
-    1C  ownership model         1 custom ownership type + 5 actors
-    1D  datasets                10 dataset entities with described, term-linked fields
-    1E  tags                    5 tags with heatmap-matched colors
+    1B  glossary                1 node + 9 terms
+    1C  ownership model         1 custom ownership type + 6 actors
+    1D  datasets                12 dataset entities with described, term-linked fields
+    1E  tags                    7 tags with heatmap-matched colors
     2F  agent registry          4 agents in DataHub's native AI Agent Registry
-    2G  data product            1 data product bundling all 10 datasets
+    2G  data product            1 data product bundling all 12 datasets
     2H  freshness assertion     1 assertion on app_nwms_order, left failing
     2I  documents               2 Institutional Knowledge documents
 
@@ -77,6 +77,7 @@ from datahub.sdk.tag import Tag
 from app.agents.datahub_client import (
     ACTOR_DATA_ENGINEER,
     ACTOR_OPTIMIZATION,
+    ACTOR_PROCUREMENT,
     ACTOR_PUTAWAY_PLANNER,
     ACTOR_TREND_ANALYST,
     ACTOR_WAREHOUSE_MANAGER,
@@ -117,6 +118,8 @@ TERM_UNIT_COST = GlossaryTermUrn("ant-wms-unit-cost")
 TERM_DEMAND_CLASSIFICATION = GlossaryTermUrn("ant-wms-demand-classification")
 TERM_PICK_PATH_COST = GlossaryTermUrn("ant-wms-pick-path-cost")
 TERM_INVENTORY_AGING = GlossaryTermUrn("ant-wms-inventory-aging")
+TERM_PURCHASE_ORDER = GlossaryTermUrn("ant-wms-purchase-order")
+TERM_RECEIVING_VARIANCE = GlossaryTermUrn("ant-wms-receiving-variance")
 
 DATA_PRODUCT_URN = "urn:li:dataProduct:ant-wms"
 ORDER_FRESHNESS_ASSERTION_ID = "ant-wms-order-freshness"
@@ -284,6 +287,22 @@ TERMS: list[TermSpec] = [
             "app_nwms_inventory.created_date when the row has never moved."
         ),
     ),
+    TermSpec(
+        TERM_PURCHASE_ORDER,
+        "Purchase Order",
+        "A commitment to a supplier to buy specific quantities of specific SKUs — an "
+        "expectation that goods will arrive, not a record that they did. Finalizing one "
+        "locks its lines but creates no stock; stock appears only when a linked goods "
+        "receipt is finalized and matched against those lines.",
+    ),
+    TermSpec(
+        TERM_RECEIVING_VARIANCE,
+        "Receiving Variance",
+        "Any disagreement between what a purchase order expected and what a linked goods "
+        "receipt actually delivered: either a quantity differing from the outstanding "
+        "amount on the PO line, or a SKU that was never on the PO at all. Recorded on "
+        "the receipt line as match_status, and surfaced as a tag on the affected SKU.",
+    ),
 ]
 
 
@@ -398,6 +417,31 @@ def create_ownership_model(client: DataHubClient, report: Reporter) -> None:
             )
         )
         report.upserted(actor_existed, "actor (agent)", display_name)
+
+    # Registered outside AGENT_ACTORS on purpose. That list means "LLM agent" —
+    # it is iterated above to attach OWNERSHIP_TYPE_AI_AGENT, and phase 2F walks
+    # the same four into the AI Agent Registry. PO-vs-GRN matching is exact
+    # arithmetic with no model in the loop (agent_specifications.md §9), so it
+    # gets its own identity and a standard ownership type wherever it claims
+    # something. Lumping it in would erase the distinction §1.5 exists to draw.
+    procurement_existed = graph.exists(str(ACTOR_PROCUREMENT))
+    graph.emit_mcp(
+        MetadataChangeProposalWrapper(
+            entityUrn=str(ACTOR_PROCUREMENT),
+            aspect=models.CorpUserInfoClass(
+                active=True,
+                displayName="Procurement Matching",
+                title="Deterministic PO-vs-GRN reconciliation — not an LLM agent.",
+                system=True,
+            ),
+        )
+    )
+    report.upserted(
+        procurement_existed,
+        "actor (system)",
+        "Procurement Matching",
+        "deterministic, not an LLM agent",
+    )
 
     human_existed = graph.exists(str(ACTOR_WAREHOUSE_MANAGER))
     graph.emit_mcp(
@@ -847,6 +891,65 @@ DATASETS: list[DatasetSpec] = [
         ],
         owners=[(ACTOR_WAREHOUSE_MANAGER, BUSINESS_OWNER)],
     ),
+    DatasetSpec(
+        table="app_nwms_purchase_order",
+        description=(
+            "Purchase order headers — what was ordered from a supplier, and how much of "
+            "it has arrived. A PO is an expectation, not an action: finalizing one locks "
+            "its lines but creates no stock. Human-authored; only the match outcome "
+            "written back onto its lines is machine-authored."
+        ),
+        domain=DOMAIN_PROCUREMENT,
+        fields=[
+            ("po_number", "VARCHAR(100)", "Tenant-unique PO reference.", TERM_PURCHASE_ORDER),
+            (
+                "supplier_entity_guid",
+                "UUID",
+                "The app_nwms_entity_hdr SUPPLIER this order is issued to.",
+                None,
+            ),
+            ("warehouse_guid", "UUID", "Warehouse the goods are expected into.", None),
+            (
+                "status",
+                "VARCHAR(50)",
+                "open, partially_received, or closed. Derived from how much of the PO's "
+                "lines have been received — never set by hand.",
+                None,
+            ),
+            (
+                "doc_status",
+                "VARCHAR(50)",
+                "'DRAFT' while lines are still being edited, 'FINAL' once locked. A FINAL "
+                "PO is the fixed expectation a goods receipt gets matched against.",
+                None,
+            ),
+        ],
+        owners=[(ACTOR_WAREHOUSE_MANAGER, BUSINESS_OWNER)],
+    ),
+    DatasetSpec(
+        table="app_nwms_purchase_order_item",
+        description=(
+            "Purchase order line items — the per-SKU expectation that 2-way matching "
+            "reconciles a goods receipt against. quantity_received accumulates across "
+            "every matched receipt, which is what lets one open PO be delivered in "
+            "several shipments."
+        ),
+        domain=DOMAIN_PROCUREMENT,
+        fields=[
+            ("po_guid", "UUID", "Owning purchase order.", TERM_PURCHASE_ORDER),
+            ("product_guid", "UUID", "SKU ordered on this line.", TERM_SKU),
+            ("quantity_ordered", "BIGINT", "Units ordered from the supplier.", None),
+            (
+                "quantity_received",
+                "BIGINT",
+                "Units received so far, accumulated by the deterministic match on each "
+                "linked goods-receipt finalize. The gap against quantity_ordered is what "
+                "makes a receipt a variance rather than a clean match.",
+                TERM_RECEIVING_VARIANCE,
+            ),
+        ],
+        owners=[(ACTOR_WAREHOUSE_MANAGER, BUSINESS_OWNER)],
+    ),
 ]
 
 
@@ -931,6 +1034,24 @@ TAGS: list[tuple[str, str, str, str]] = [
         "gray",
         "A shuffle task just completed — a brief visual confirmation state. Written by the "
         "Warehouse Optimization Agent; read by the heatmap. Cleared on the next cycle.",
+    ),
+    (
+        "po-quantity-variance",
+        "#DC6803",
+        "dark amber",
+        "A GRN line's SKU was on its linked PO, but the received quantity differed from "
+        "what was outstanding. Written by procurement matching (deterministic, not an LLM "
+        "agent); read by the heatmap view and ops UI. Not automatically cleared — a human "
+        "resolution on the GRN item clears it.",
+    ),
+    (
+        "po-receiving-exception",
+        "#B42318",
+        "dark red",
+        "A GRN line's SKU was not on its linked PO at all, so no stock or putaway work was "
+        "created for it. Written by procurement matching (deterministic, not an LLM "
+        "agent); read by the heatmap view and ops UI. Not automatically cleared — a human "
+        "resolution on the GRN item clears it.",
     ),
 ]
 

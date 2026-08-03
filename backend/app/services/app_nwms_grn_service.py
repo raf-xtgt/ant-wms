@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import uuid
 
 from sqlalchemy import select, func, BigInteger
@@ -8,9 +10,16 @@ from app.models.app_nwms_grn_item_model import GrnItem
 from app.models.app_nwms_grn_model import Grn
 from app.models.app_nwms_inventory_batch_model import InventoryBatch
 from app.models.app_nwms_inventory_model import Inventory
+from app.models.app_nwms_purchase_order_model import PurchaseOrder
 from app.models.app_nwms_putaway_task_model import PutawayTask
 from app.schemas.app_nwms_grn_schema import GrnCreate, GrnUpdate
+from app.services.datahub_procurement_publisher import DataHubProcurementPublisher
+from app.services.purchase_order_matching_service import (
+    MatchOutcome,
+    PurchaseOrderMatchingService,
+)
 
+logger = logging.getLogger(__name__)
 
 GRN_NUMBER_PREFIX = "GRN-"
 GRN_NUMBER_START = 10000
@@ -32,9 +41,22 @@ class GrnWarehouseLockedError(Exception):
     pass
 
 
+class GrnPurchaseOrderMissingError(Exception):
+    pass
+
+
 class GrnService:
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        matching: PurchaseOrderMatchingService | None = None,
+        procurement: DataHubProcurementPublisher | None = None,
+    ) -> None:
         self.db = db
+        # Constructed eagerly but connects lazily — building them here is what lets
+        # a test inject a fake without patching module globals.
+        self.matching = matching or PurchaseOrderMatchingService(db)
+        self.procurement = procurement or DataHubProcurementPublisher()
 
     async def _next_grn_number(self, tenant_guid: uuid.UUID) -> str:
         """Return the next grn_number for this tenant ("GRN-10000" upwards)."""
@@ -123,6 +145,7 @@ class GrnService:
             grn_number=grn_number,
             uploaded_by=payload.uploaded_by,
             warehouse_guid=payload.warehouse_guid,
+            po_guid=payload.po_guid,
             status="uploaded",
             doc_status="DRAFT",
         )
@@ -199,7 +222,19 @@ class GrnService:
             )
 
     async def finalize(self, guid: uuid.UUID, tenant_guid: uuid.UUID) -> Grn | None:
-        """Move a DRAFT GRN to FINAL, generating its downstream stock and tasks."""
+        """Move a DRAFT GRN to FINAL, generating its downstream stock and tasks.
+
+        When the GRN has a linked PO, the 2-way match runs first and gates which
+        lines are allowed to produce stock (agent_specifications.md §9): matched
+        and quantity-variance lines proceed, receiving exceptions are held back
+        for a human. With no linked PO the path is byte-for-byte today's — an
+        off-PO/ad-hoc receipt is still fully supported.
+
+        The match, the downstream rows and the doc_status flip all commit
+        together, so a finalize stays all-or-nothing, exceptions included. The
+        DataHub writes happen strictly after that commit — see
+        `_publish_match_to_datahub`.
+        """
         grn = await self.get_by_guid(guid, tenant_guid)
         if grn is None:
             return None
@@ -216,13 +251,82 @@ class GrnService:
         )
         items = list(items_result.scalars())
 
-        await self.create_downstream_records(grn, items)
+        outcome: MatchOutcome | None = None
+        if grn.po_guid is not None:
+            po = await self._load_purchase_order(grn.po_guid, tenant_guid)
+            outcome = await self.matching.match_grn_items(grn, items, po)
+            downstream_items = outcome.eligible_items
+        else:
+            downstream_items = items
+
+        await self.create_downstream_records(grn, downstream_items)
         grn.doc_status = "FINAL"
 
         await self.db.commit()
         await self.db.refresh(grn)
         await self._apply_item_counts([grn])
+
+        if outcome is not None:
+            await self._publish_match_to_datahub(tenant_guid, outcome)
         return grn
+
+    async def _load_purchase_order(
+        self, po_guid: uuid.UUID, tenant_guid: uuid.UUID
+    ) -> PurchaseOrder:
+        """Load the linked PO, refusing to finalize if it cannot be resolved.
+
+        The FK guarantees the row exists, so the only way to miss is a PO
+        belonging to another tenant. Raising rather than silently skipping the
+        match matters: a quiet skip would receive every line unmatched, which
+        looks identical to a legitimate off-PO receipt in the resulting data.
+        """
+        result = await self.db.execute(
+            select(PurchaseOrder).where(
+                PurchaseOrder.guid == po_guid,
+                PurchaseOrder.tenant_guid == tenant_guid,
+            )
+        )
+        po = result.scalar_one_or_none()
+        if po is None:
+            raise GrnPurchaseOrderMissingError(
+                f"Linked purchase order {po_guid} was not found for this tenant"
+            )
+        return po
+
+    async def _publish_match_to_datahub(
+        self, tenant_guid: uuid.UUID, outcome: MatchOutcome
+    ) -> None:
+        """Publish each processed line's tag and lineage edge, best-effort.
+
+        Deliberately after the Postgres commit, and deliberately non-fatal: the
+        catalog is a separate system with its own failure modes, and the receipt
+        has already happened. A GMS outage becomes a logged warning, never a 5xx
+        for goods that are physically on the floor. Same reasoning — and same
+        `asyncio.to_thread` hop off the event loop for a `requests`-based SDK —
+        as the inventory import's publish step.
+        """
+        for result in outcome.results:
+            try:
+                published = await asyncio.to_thread(
+                    self.procurement.publish_match_result,
+                    tenant_guid=tenant_guid,
+                    sku=result.sku,
+                    product_name=result.product_name,
+                    match_status=result.match_status,
+                    grn_item_guid=result.grn_item_guid,
+                    matched_po_item_guid=result.matched_po_item_guid,
+                )
+            except Exception as exc:  # noqa: BLE001 - deliberately broad, see docstring
+                logger.warning(
+                    "DataHub publish failed for GRN item %s: %s", result.grn_item_guid, exc
+                )
+                continue
+            if published.status == "failed":
+                logger.warning(
+                    "DataHub publish reported failure for GRN item %s: %s",
+                    result.grn_item_guid,
+                    published.error,
+                )
 
     async def update(self, guid: uuid.UUID, tenant_guid: uuid.UUID, payload: GrnUpdate) -> Grn | None:
         grn = await self.get_by_guid(guid, tenant_guid)

@@ -9,6 +9,7 @@ from app.services.app_nwms_grn_service import (
     DuplicateGrnError,
     GrnAlreadyFinalizedError,
     GrnFinalizedError,
+    GrnPurchaseOrderMissingError,
     GrnWarehouseLockedError,
 )
 
@@ -67,7 +68,7 @@ async def finalize_grn(grn_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     service = GrnService(db)
     try:
         grn = await service.finalize(grn_guid, tenant_guid)
-    except GrnAlreadyFinalizedError as e:
+    except (GrnAlreadyFinalizedError, GrnPurchaseOrderMissingError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if grn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GRN not found")

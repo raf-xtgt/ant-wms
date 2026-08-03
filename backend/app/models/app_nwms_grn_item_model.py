@@ -30,6 +30,12 @@ class GrnItem(Base):
     )
     ai_confidence: Mapped[float | None] = mapped_column(Numeric(5, 2))
     ai_allocation_rationale: Mapped[str | None] = mapped_column(Text)
+    # Both stay NULL unless the parent GRN has a linked PO. Set by
+    # PurchaseOrderMatchingService at finalize time (agent_specifications.md §9).
+    matched_po_item_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_purchase_order_item.guid", ondelete="SET NULL")
+    )
+    match_status: Mapped[str | None] = mapped_column(String(50))
     created_date: Mapped[datetime] = mapped_column(
         DateTime(), server_default=func.now()
     )

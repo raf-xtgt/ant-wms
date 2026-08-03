@@ -8,6 +8,9 @@ class GrnCreate(BaseModel):
 
     uploaded_by: uuid.UUID | None = None
     warehouse_guid: uuid.UUID
+    # Optional: linking a PO switches finalize onto the 2-way matching path
+    # (agent_specifications.md §9). Omitting it keeps today's off-PO behaviour.
+    po_guid: uuid.UUID | None = None
 
 
 class GrnUpdate(BaseModel):
@@ -15,6 +18,7 @@ class GrnUpdate(BaseModel):
 
     status: str | None = Field(default=None, pattern="^(uploaded|processing|completed|cancelled)$")
     warehouse_guid: uuid.UUID | None = None
+    po_guid: uuid.UUID | None = None
 
 
 class GrnResponse(BaseModel):
@@ -23,6 +27,7 @@ class GrnResponse(BaseModel):
     grn_number: str
     uploaded_by: uuid.UUID | None
     warehouse_guid: uuid.UUID | None
+    po_guid: uuid.UUID | None
     status: str
     doc_status: str
     created_date: datetime

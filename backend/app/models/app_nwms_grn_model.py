@@ -22,6 +22,11 @@ class Grn(Base):
     warehouse_guid: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE")
     )
+    # Nullable on purpose — an off-PO/ad-hoc receipt skips 2-way matching entirely
+    # and keeps today's catalog-based behaviour (agent_specifications.md §9).
+    po_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_purchase_order.guid", ondelete="SET NULL")
+    )
     status: Mapped[str] = mapped_column(String(50), default="uploaded", nullable=False)
     doc_status: Mapped[str] = mapped_column(String(50), default="DRAFT", nullable=False)
     created_date: Mapped[datetime] = mapped_column(

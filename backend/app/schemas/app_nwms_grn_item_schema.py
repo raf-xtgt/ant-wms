@@ -39,6 +39,9 @@ class GrnItemResponse(GrnItemBase):
     target_location_guid: uuid.UUID | None
     ai_confidence: float | None
     ai_allocation_rationale: str | None
+    # Populated only when the parent GRN has a linked PO; NULL otherwise.
+    matched_po_item_guid: uuid.UUID | None = None
+    match_status: str | None = None
     created_date: datetime
 
     model_config = {"from_attributes": True}
