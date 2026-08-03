@@ -148,12 +148,13 @@ async def test_one_finalize_produces_all_three_outcomes(
 ):
     """§9's definition of done, in Postgres.
 
-    SKU-A arrives at exactly the ordered quantity, SKU-B at a different one, and
-    SKU-C was never on the PO. A and B get stock; C does not.
+    SKU-A arrives at exactly the ordered quantity, SKU-B arrives *over* what was
+    outstanding (a genuine variance, not a partial delivery), and SKU-C was never
+    on the PO. A and B get stock; C does not.
     """
     po = await _po_with_lines(client, context, {"SKU-A": 100, "SKU-B": 50})
     grn = await _grn_with_lines(
-        client, context, {"SKU-A": 100, "SKU-B": 30, "SKU-C": 10}, po_guid=po["guid"]
+        client, context, {"SKU-A": 100, "SKU-B": 60, "SKU-C": 10}, po_guid=po["guid"]
     )
 
     await _finalize_grn(client, context, grn["guid"])
@@ -180,7 +181,7 @@ async def test_one_finalize_produces_all_three_outcomes(
         context["products"]["SKU-A"],
         context["products"]["SKU-B"],
     }
-    assert sorted(row.quantity_on_hand for row in inventory) == [30, 100]
+    assert sorted(row.quantity_on_hand for row in inventory) == [60, 100]
 
 
 @pytest.mark.asyncio
@@ -236,11 +237,13 @@ async def test_po_status_transitions_across_a_two_delivery_receipt(
     await _finalize_grn(client, context, second["guid"])
     assert await po_status() == "closed"
 
-    # The second delivery's SKU-A line closed out the remaining 60 exactly, so it
-    # matched — the first delivery's 40-of-100 did not.
+    # Both deliveries matched: a partial receipt against an open PO is normal
+    # mid-fulfillment behavior, not a variance — only receiving *more* than what
+    # is actually outstanding would be. The first delivery's 40-of-100 doesn't
+    # exceed anything outstanding, so it matched same as the closing delivery.
     first_items = await _match_status_by_sku(db_session, context, first["guid"])
     second_items = await _match_status_by_sku(db_session, context, second["guid"])
-    assert first_items["SKU-A"].match_status == "quantity_variance"
+    assert first_items["SKU-A"].match_status == "matched"
     assert second_items["SKU-A"].match_status == "matched"
     assert second_items["SKU-B"].match_status == "matched"
 
@@ -288,7 +291,7 @@ async def test_match_writes_tags_for_variance_and_exception_only(
     """A clean match gets no tag — only the two outcomes worth a human's attention."""
     po = await _po_with_lines(client, context, {"SKU-A": 100, "SKU-B": 50})
     grn = await _grn_with_lines(
-        client, context, {"SKU-A": 100, "SKU-B": 30, "SKU-C": 10}, po_guid=po["guid"]
+        client, context, {"SKU-A": 100, "SKU-B": 60, "SKU-C": 10}, po_guid=po["guid"]
     )
     await _finalize_grn(client, context, grn["guid"])
 
@@ -317,7 +320,7 @@ async def test_match_writes_lineage_with_a_non_zero_audit_stamp(
     """
     po = await _po_with_lines(client, context, {"SKU-A": 100, "SKU-B": 50})
     grn = await _grn_with_lines(
-        client, context, {"SKU-A": 100, "SKU-B": 30, "SKU-C": 10}, po_guid=po["guid"]
+        client, context, {"SKU-A": 100, "SKU-B": 60, "SKU-C": 10}, po_guid=po["guid"]
     )
     await _finalize_grn(client, context, grn["guid"])
 
@@ -401,7 +404,7 @@ async def test_existing_tags_and_owners_survive_a_variance_write(
     )
 
     po = await _po_with_lines(client, context, {"SKU-B": 50})
-    grn = await _grn_with_lines(client, context, {"SKU-B": 30}, po_guid=po["guid"])
+    grn = await _grn_with_lines(client, context, {"SKU-B": 60}, po_guid=po["guid"])
     await _finalize_grn(client, context, grn["guid"])
 
     dataset = next(
@@ -425,7 +428,7 @@ async def test_procurement_owner_is_not_an_ai_agent_type(
 ):
     """§1.5's distinction: no LLM ran, so the AI Agent ownership type must not appear."""
     po = await _po_with_lines(client, context, {"SKU-B": 50})
-    grn = await _grn_with_lines(client, context, {"SKU-B": 30}, po_guid=po["guid"])
+    grn = await _grn_with_lines(client, context, {"SKU-B": 60}, po_guid=po["guid"])
     await _finalize_grn(client, context, grn["guid"])
 
     dataset = next(
@@ -481,3 +484,25 @@ async def test_finalize_conflicts_when_the_linked_po_belongs_to_another_tenant(
         f"/api/nwms/grns/{grn['guid']}", headers=context["headers"]
     )
     assert still_draft.json()["doc_status"] == "DRAFT"
+
+
+@pytest.mark.asyncio
+async def test_partial_receipt_matches_only_true_over_receipt_is_a_variance(
+    client: AsyncClient, db_session: AsyncSession, context
+):
+    """The bug this guards against: a partial delivery is not an anomaly.
+
+    First delivery takes 40 of 100 — a normal partial receipt, matched. A second,
+    separate PO line for SKU-B is over-delivered in one shot — a real anomaly,
+    variance. Both cases share one finalize so the distinction is per-line, not
+    per-GRN.
+    """
+    po = await _po_with_lines(client, context, {"SKU-A": 100, "SKU-B": 50})
+    grn = await _grn_with_lines(
+        client, context, {"SKU-A": 40, "SKU-B": 55}, po_guid=po["guid"]
+    )
+    await _finalize_grn(client, context, grn["guid"])
+
+    items = await _match_status_by_sku(db_session, context, grn["guid"])
+    assert items["SKU-A"].match_status == "matched"
+    assert items["SKU-B"].match_status == "quantity_variance"

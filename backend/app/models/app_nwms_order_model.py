@@ -18,6 +18,12 @@ class Order(Base):
     warehouse_guid: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE"), nullable=False
     )
+    # The customer this order ships to (app_nwms_entity_hdr, entity_type='BUYER') —
+    # not the tenant's own operational identity. Nullable: not every order is tied
+    # to a resolved buyer record yet (PRD §3.9, FR-3.9.13).
+    buyer_entity_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_entity_hdr.guid", ondelete="SET NULL")
+    )
     order_number: Mapped[str] = mapped_column(String(100), nullable=False)
     channel: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)

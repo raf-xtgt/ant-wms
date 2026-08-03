@@ -145,7 +145,15 @@ class PurchaseOrderMatchingService:
                 continue
 
             outstanding_before = po_item.quantity_ordered - po_item.quantity_received
-            if item.quantity_received == outstanding_before:
+            # A partial receipt (received < outstanding) is normal mid-fulfillment
+            # behavior on a multi-delivery PO (FR-3.13.8) — not an anomaly, so it
+            # is "matched" like a full close-out is. Only receiving *more* than
+            # what is actually outstanding is a genuine variance: an over-receipt
+            # against this line, whether from a data-entry error or a supplier
+            # over-shipping. Equality was the original rule; it silently flagged
+            # every partial shipment as a variance, contradicting the very
+            # multi-delivery scenario this PO status logic exists to support.
+            if item.quantity_received <= outstanding_before:
                 match_status = MATCH_STATUS_MATCHED
             else:
                 match_status = MATCH_STATUS_QUANTITY_VARIANCE

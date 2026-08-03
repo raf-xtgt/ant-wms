@@ -11,6 +11,9 @@ class OrderCreate(BaseModel):
     """order_number is deliberately absent — it is server-generated per tenant."""
 
     warehouse_guid: uuid.UUID
+    buyer_entity_guid: uuid.UUID | None = Field(
+        default=None, description="The app_nwms_entity_hdr (BUYER) this order ships to"
+    )
     channel: str | None = Field(default=None, max_length=100)
     order_date: datetime | None = None
 
@@ -24,6 +27,7 @@ class OrderResponse(OrderBase):
     guid: uuid.UUID
     tenant_guid: uuid.UUID
     warehouse_guid: uuid.UUID
+    buyer_entity_guid: uuid.UUID | None
     channel: str | None
     status: str
     order_date: datetime

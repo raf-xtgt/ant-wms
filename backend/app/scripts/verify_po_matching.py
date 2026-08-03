@@ -8,11 +8,14 @@ the real Supabase database. No Vertex AI — there is no model in this path at a
 
 What it proves (agent_specifications.md §9, "Definition of done"):
 
-  Scenario 1: A PO for two SKUs, finalized. A linked GRN receives SKU A at the
-  ordered quantity, SKU B at a different quantity, and a third SKU never on the
-  PO. In Postgres: A and B each get an Inventory + PutawayTask row; C gets
-  neither. All three carry the right match_status, and the PO items' accumulated
-  quantity_received is correct.
+  Scenario 1: A PO for three SKUs, finalized. A linked GRN receives SKU A at the
+  ordered quantity (matched, closes the line), SKU B at *less* than ordered (a
+  normal partial delivery — matched, not a variance, per the fix that replaced
+  an equality check with an outstanding-quantity check), SKU D at *more* than
+  ordered (a genuine over-receipt — quantity_variance), and SKU C, never on the
+  PO at all (receiving_exception). In Postgres: A, B and D each get an
+  Inventory + PutawayTask row; C gets neither. All four carry the right
+  match_status, and the PO items' accumulated quantity_received is correct.
 
   Scenario 2 (DataHub, read back off the real server): B carries
   `po-quantity-variance` and C carries `po-receiving-exception` — and both still
@@ -194,6 +197,7 @@ async def main() -> int:
             "A": f"VPO-A-{run_tag}",
             "B": f"VPO-B-{run_tag}",
             "C": f"VPO-C-{run_tag}",
+            "D": f"VPO-D-{run_tag}",
         }
         product_guids: dict[str, str] = {}
         async with AsyncSessionLocal() as session:
@@ -209,15 +213,15 @@ async def main() -> int:
                 product_guids[key] = str(product.guid)
         print(f"  Products: {', '.join(skus.values())}")
 
-        # Seed B and C so the merge check has something to preserve.
-        for key in ("B", "C"):
+        # Seed B, C and D so the merge check has something to preserve.
+        for key in ("B", "C", "D"):
             seed_sku_entity(dh_client, tenant_guid, skus[key], f"Verify Widget {key}")
-        print(f"  Seeded '{SEEDED_DEMAND_TAG}' + Trend Analyst owner onto B and C")
+        print(f"  Seeded '{SEEDED_DEMAND_TAG}' + Trend Analyst owner onto B, C and D")
 
         # ==================================================================
         # SCENARIO 1 — PO for two SKUs, GRN with three lines
         # ==================================================================
-        rule("SCENARIO 1 — three match outcomes from one finalize")
+        rule("SCENARIO 1 — four match outcomes from one finalize")
 
         po = await client.post(
             "/api/nwms/purchase-orders",
@@ -228,7 +232,7 @@ async def main() -> int:
         po_guid = po.json()["guid"]
         print(f"  PO {po.json()['po_number']} ({po_guid})")
 
-        for key, quantity in (("A", 100), ("B", 50)):
+        for key, quantity in (("A", 100), ("B", 50), ("D", 20)):
             line = await client.post(
                 "/api/nwms/purchase-order-items",
                 json={
@@ -243,7 +247,7 @@ async def main() -> int:
             f"/api/nwms/purchase-orders/{po_guid}/finalize", headers=headers
         )
         finalized_po.raise_for_status()
-        print("  PO finalized (ordered A=100, B=50)")
+        print("  PO finalized (ordered A=100, B=50, D=20)")
 
         grn = await client.post(
             "/api/nwms/grns",
@@ -253,7 +257,10 @@ async def main() -> int:
         grn.raise_for_status()
         grn_guid = grn.json()["guid"]
 
-        for key, quantity in (("A", 100), ("B", 30), ("C", 10)):
+        # A closes exactly. B is a normal partial delivery (30 of 50) — matched,
+        # not a variance. C was never ordered — a receiving exception. D is
+        # over-received (25 of 20 ordered) — a genuine variance.
+        for key, quantity in (("A", 100), ("B", 30), ("C", 10), ("D", 25)):
             line = await client.post(
                 "/api/nwms/grn-items",
                 json={
@@ -264,7 +271,7 @@ async def main() -> int:
                 headers=headers,
             )
             line.raise_for_status()
-        print(f"  GRN {grn.json()['grn_number']} (received A=100, B=30, C=10)")
+        print(f"  GRN {grn.json()['grn_number']} (received A=100, B=30, C=10, D=25)")
 
         finalized = await client.post(
             f"/api/nwms/grns/{grn_guid}/finalize", headers=headers
@@ -288,14 +295,19 @@ async def main() -> int:
                 statuses.get("A") == "matched", "SKU A -> matched", str(statuses.get("A"))
             )
             passed &= ok(
-                statuses.get("B") == "quantity_variance",
-                "SKU B -> quantity_variance",
+                statuses.get("B") == "matched",
+                "SKU B -> matched (partial delivery, not a variance)",
                 str(statuses.get("B")),
             )
             passed &= ok(
                 statuses.get("C") == "receiving_exception",
                 "SKU C -> receiving_exception",
                 str(statuses.get("C")),
+            )
+            passed &= ok(
+                statuses.get("D") == "quantity_variance",
+                "SKU D -> quantity_variance (over-received)",
+                str(statuses.get("D")),
             )
 
             inv = await session.execute(
@@ -311,6 +323,7 @@ async def main() -> int:
 
             passed &= ok(product_guids["A"] in stocked, "SKU A has an Inventory row")
             passed &= ok(product_guids["B"] in stocked, "SKU B has an Inventory row")
+            passed &= ok(product_guids["D"] in stocked, "SKU D has an Inventory row")
             passed &= ok(
                 product_guids["C"] not in stocked,
                 "SKU C has NO Inventory row",
@@ -318,6 +331,7 @@ async def main() -> int:
             )
             passed &= ok(product_guids["A"] in tasked, "SKU A has a PutawayTask")
             passed &= ok(product_guids["B"] in tasked, "SKU B has a PutawayTask")
+            passed &= ok(product_guids["D"] in tasked, "SKU D has a PutawayTask")
             passed &= ok(product_guids["C"] not in tasked, "SKU C has NO PutawayTask")
 
             po_lines = await session.execute(
@@ -338,6 +352,11 @@ async def main() -> int:
                 received.get(product_guids["B"]) == 30,
                 "PO line B accumulated 30",
                 str(received.get(product_guids["B"])),
+            )
+            passed &= ok(
+                received.get(product_guids["D"]) == 25,
+                "PO line D accumulated 25 (over its 20 ordered)",
+                str(received.get(product_guids["D"])),
             )
 
             grn_item_guids = {
@@ -371,16 +390,17 @@ async def main() -> int:
         # ==================================================================
         rule("SCENARIO 2 — DataHub tags (read back off the server)")
 
-        a_tags, _ = read_sku_state(dh_client, tenant_guid, skus["A"])
-        passed &= ok(
-            "po-quantity-variance" not in a_tags
-            and "po-receiving-exception" not in a_tags,
-            "SKU A carries no match tag",
-            "a clean match is not flagged",
-        )
+        for clean_key in ("A", "B"):
+            clean_tags, _ = read_sku_state(dh_client, tenant_guid, skus[clean_key])
+            passed &= ok(
+                "po-quantity-variance" not in clean_tags
+                and "po-receiving-exception" not in clean_tags,
+                f"SKU {clean_key} carries no match tag",
+                "a clean match (full or partial) is not flagged",
+            )
 
         for key, expected_tag in (
-            ("B", "po-quantity-variance"),
+            ("D", "po-quantity-variance"),
             ("C", "po-receiving-exception"),
         ):
             tags, owners = read_sku_state(dh_client, tenant_guid, skus[key])
@@ -409,7 +429,7 @@ async def main() -> int:
         # ==================================================================
         rule("SCENARIO 3 — DataHub lineage (read back off the server)")
 
-        for key in ("A", "B"):
+        for key in ("A", "B", "D"):
             upstream, stamp = read_lineage_stamp(dh_client, grn_item_guids[key])
             expected_upstream = str(
                 purchase_order_item_dataset_urn(matched_po_item_guids[key])

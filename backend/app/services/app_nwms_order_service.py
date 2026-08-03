@@ -165,6 +165,7 @@ class OrderService:
         order = Order(
             tenant_guid=tenant_guid,
             warehouse_guid=payload.warehouse_guid,
+            buyer_entity_guid=payload.buyer_entity_guid,
             order_number=order_number,
             channel=payload.channel,
             status="pending",
