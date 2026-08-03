@@ -10,13 +10,13 @@ Run it from the backend directory with the venv active::
 
 Phases (each independently idempotent, in dependency order):
 
-    1A  domains                 3 domains
+    1A  domains                 4 domains
     1B  glossary                1 node + 7 terms
     1C  ownership model         1 custom ownership type + 5 actors
-    1D  datasets                9 dataset entities with described, term-linked fields
+    1D  datasets                10 dataset entities with described, term-linked fields
     1E  tags                    5 tags with heatmap-matched colors
     2F  agent registry          4 agents in DataHub's native AI Agent Registry
-    2G  data product            1 data product bundling all 9 datasets
+    2G  data product            1 data product bundling all 10 datasets
     2H  freshness assertion     1 assertion on app_nwms_order, left failing
     2I  documents               2 Institutional Knowledge documents
 
@@ -82,6 +82,7 @@ from app.agents.datahub_client import (
     ACTOR_WAREHOUSE_MANAGER,
     DOMAIN_DEMAND,
     DOMAIN_INVENTORY,
+    DOMAIN_PROCUREMENT,
     DOMAIN_WAREHOUSE_OPS,
     ENV,
     OWNERSHIP_TYPE_AI_AGENT,
@@ -192,6 +193,11 @@ DOMAINS: list[tuple[DomainUrn, str, str]] = [
         DOMAIN_WAREHOUSE_OPS,
         "Warehouse Ops",
         "Physical floor geometry, placement work, and relocation work — where stock sits and why it should move.",
+    ),
+    (
+        DOMAIN_PROCUREMENT,
+        "Procurement",
+        "Trading partners and what is ordered from them: who goods are bought from and who they ship out to.",
     ),
 ]
 
@@ -810,6 +816,36 @@ DATASETS: list[DatasetSpec] = [
             ),
         ],
         owners=[(ACTOR_OPTIMIZATION, AI_AGENT)],
+    ),
+    DatasetSpec(
+        table="app_nwms_entity_hdr",
+        description=(
+            "Supplier and buyer master records — one table for both sides of a "
+            "transaction, discriminated by entity_type. No agent writes here; it is "
+            "human-maintained reference data the procurement flow points at."
+        ),
+        domain=DOMAIN_PROCUREMENT,
+        fields=[
+            (
+                "entity_type",
+                "VARCHAR(50)",
+                "'SUPPLIER' (who a purchase order is issued to) or 'BUYER' (who an "
+                "outbound order ships to — the customer, not the tenant itself).",
+                None,
+            ),
+            ("name", "VARCHAR(255)", "Trading partner name.", None),
+            ("address", "TEXT", "Postal address.", None),
+            ("phone", "VARCHAR(50)", "Contact phone number.", None),
+            ("email", "VARCHAR(255)", "Contact email address.", None),
+            (
+                "status",
+                "VARCHAR(50)",
+                "'active' or 'inactive'. Inactive partners stay on file for history "
+                "rather than being deleted.",
+                None,
+            ),
+        ],
+        owners=[(ACTOR_WAREHOUSE_MANAGER, BUSINESS_OWNER)],
     ),
 ]
 

@@ -27,6 +27,9 @@ from app.models.app_nwms_order_item_model import OrderItem
 from app.models.app_nwms_picking_route_model import PickingRoute
 from app.models.app_nwms_picking_step_model import PickingStep
 
+# Domain 7: Procurement & Trading Partners
+from app.models.app_nwms_entity_hdr_model import EntityHdr
+
 # Domain 6: Agent Activity
 from app.models.app_nwms_data_import_job_model import DataImportJob
 from app.models.app_nwms_grn_import_job_model import GrnImportJob
@@ -51,6 +54,7 @@ __all__ = [
     "OrderItem",
     "PickingRoute",
     "PickingStep",
+    "EntityHdr",
     "DataImportJob",
     "GrnImportJob",
     "ShuffleTask",

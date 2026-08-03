@@ -77,6 +77,11 @@ DOMAIN_INVENTORY = DomainUrn("ant-wms-inventory")
 DOMAIN_DEMAND = DomainUrn("ant-wms-demand-forecasting")
 DOMAIN_WAREHOUSE_OPS = DomainUrn("ant-wms-warehouse-ops")
 
+# Trading partners and what gets ordered from them. Entity Management (PRD §3.12)
+# is its first consumer; the Purchase Order feature (§3.13) reuses this same
+# constant rather than declaring a domain of its own.
+DOMAIN_PROCUREMENT = DomainUrn("ant-wms-procurement")
+
 # ---------------------------------------------------------------------------
 # Ownership model (agent_specifications.md §1.5)
 # ---------------------------------------------------------------------------
