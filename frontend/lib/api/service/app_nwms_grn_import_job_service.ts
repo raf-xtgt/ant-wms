@@ -26,10 +26,14 @@ export const grnImportJobService = {
 
   // -- GRN upload wizard ----------------------------------------------------
 
-  upload(file: File, warehouseGuid: string, token?: string) {
+  // A `poNumber` marks the file as a receipt against that purchase order, which
+  // is what makes commit gate its lines on the 2-way match. A number that does
+  // not resolve is a 409 with nothing created — never a silently unlinked upload.
+  upload(file: File, warehouseGuid: string, poNumber?: string, token?: string) {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("warehouse_guid", warehouseGuid);
+    if (poNumber) formData.append("po_number", poNumber);
     return apiFetchForm<GrnColumnPreviewResponse>(`${BASE}/upload`, formData, token);
   },
 

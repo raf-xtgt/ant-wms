@@ -28,6 +28,13 @@ class GrnImportJob(Base):
     warehouse_guid: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("app_nwms_warehouse.guid", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Set at upload time when the operator names a PO this delivery is against.
+    # Nullable for the same reason app_nwms_grn.po_guid is: an off-PO bulk receipt
+    # is fully supported and skips 2-way matching. When it *is* set, commit gates
+    # downstream records on the match outcome exactly like GrnService.finalize().
+    po_guid: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_nwms_purchase_order.guid", ondelete="SET NULL")
+    )
     # Null until commit succeeds — then it points at the GRN this file produced.
     grn_guid: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_nwms_grn.guid", ondelete="SET NULL")

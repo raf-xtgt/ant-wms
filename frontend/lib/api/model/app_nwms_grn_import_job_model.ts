@@ -3,6 +3,8 @@ export interface GrnImportJobResponse {
   tenant_guid: string;
   uploaded_by: string | null;
   warehouse_guid: string;
+  /** Set when the upload named a PO — commit then gates its lines on the 2-way match. */
+  po_guid: string | null;
   grn_guid: string | null;
   filename: string;
   storage_path: string | null;
@@ -33,6 +35,8 @@ export interface GrnColumnPreviewResponse {
   filename: string;
   storage_path: string;
   warehouse_guid: string;
+  /** Resolved from the upload's `po_number`; null for an off-PO/ad-hoc receipt. */
+  po_guid: string | null;
   headers: string[];
   sample_rows: string[][];
 }
@@ -73,6 +77,18 @@ export interface GrnCommitRequest {
   unknown_sku_resolutions: GrnUnknownSkuResolutions;
 }
 
+/**
+ * The 2-way match's three-outcome split. Only matched and quantity-variance
+ * lines produced stock; a receiving exception is a SKU that was not on the
+ * linked PO at all and is held back for a human.
+ */
+export interface GrnMatchSummary {
+  matched_count: number;
+  variance_count: number;
+  exception_count: number;
+  po_status: string;
+}
+
 export interface GrnCommitResponse {
   job_guid: string;
   grn_guid: string;
@@ -80,4 +96,8 @@ export interface GrnCommitResponse {
   items_created: number;
   products_created: number;
   skipped_count: number;
+  /** Null when no PO was linked — no match ran, which is not the same as a match that found nothing. */
+  match_summary: GrnMatchSummary | null;
+  /** Best-effort catalog write; a `status: "failed"` here does not undo the receipt. */
+  datahub: Record<string, unknown> | null;
 }

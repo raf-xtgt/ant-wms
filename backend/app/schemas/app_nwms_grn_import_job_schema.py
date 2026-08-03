@@ -22,6 +22,7 @@ class GrnImportJobResponse(BaseModel):
     tenant_guid: uuid.UUID
     uploaded_by: uuid.UUID | None
     warehouse_guid: uuid.UUID
+    po_guid: uuid.UUID | None
     grn_guid: uuid.UUID | None
     filename: str
     storage_path: str | None
@@ -46,6 +47,10 @@ class ColumnPreviewResponse(BaseModel):
     filename: str
     storage_path: str
     warehouse_guid: uuid.UUID
+    # Echoed back so the wizard can show, from step 1 onwards, that this upload is
+    # a receipt against a PO — and therefore that commit will gate its lines on the
+    # 2-way match rather than receiving everything in the file.
+    po_guid: uuid.UUID | None = None
     headers: list[str]
     sample_rows: list[list[str]]
 
@@ -98,6 +103,20 @@ class CommitRequest(BaseModel):
     )
 
 
+class MatchSummary(BaseModel):
+    """The 2-way match's three-outcome split for a PO-linked upload.
+
+    Only the counts, never the lines: the wizard's success banner needs to say
+    "3 matched, 1 variance, 1 exception held back" without a second round-trip,
+    and anything more detailed belongs on the GRN itself.
+    """
+
+    matched_count: int
+    variance_count: int
+    exception_count: int
+    po_status: str
+
+
 class CommitResponse(BaseModel):
     """Step 3 result — drives the wizard's success banner."""
 
@@ -107,3 +126,78 @@ class CommitResponse(BaseModel):
     items_created: int
     products_created: int
     skipped_count: int
+    # None when the upload had no linked PO — no match ran, so there is no split
+    # to report, which is different from a match that found nothing.
+    match_summary: MatchSummary | None = None
+    datahub: dict[str, Any] | None = None
+
+
+# ---------------------------------------------------------------------------
+# GRN Data Engineer Agent — mapping proposal (agent_specifications.md §2)
+# ---------------------------------------------------------------------------
+
+
+class ProposedColumnMapping(BaseModel):
+    raw_column: str
+    canonical_field: str
+    confidence: float
+    rationale: str = ""
+
+
+class ProposedUnmatchedColumn(BaseModel):
+    raw_column: str
+    reason: str = ""
+
+
+class UnknownSkuProposal(BaseModel):
+    """The agent's recommended answer to one unknown-SKU question.
+
+    Keyed by SKU rather than by row because the SKU is the durable identity — the
+    same unknown SKU can appear on several rows, and the row numbers only become
+    exact once `/validate` has streamed the whole file. `rows` carries whichever
+    row numbers are known at proposal time, and `action` is one of the two the
+    real `CommitRequest` contract accepts. There is deliberately no third option:
+    the wizard cannot map an unknown SKU onto an existing product, so proposing
+    that would be advice nothing can act on.
+    """
+
+    sku: str
+    action: Literal["create", "skip"]
+    rationale: str = ""
+    rows: list[int] = Field(default_factory=list)
+
+
+class AgentToolCall(BaseModel):
+    """One read-only DataHub tool call the agent made while reasoning."""
+
+    tool: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    result_preview: str = ""
+
+
+class GrnMappingProposalResponse(BaseModel):
+    """The GRN Data Engineer Agent's proposal. Nothing here has been persisted.
+
+    `mapping` is the proposal in the exact shape `POST /{guid}/validate` accepts,
+    and `unknown_sku_resolutions` is in the exact shape `POST /{guid}/commit`
+    accepts, so the wizard pre-fills both steps and a human confirms or corrects
+    them before anything is written.
+    """
+
+    job_guid: uuid.UUID
+    mapping: dict[str, str | None]
+    mappings: list[ProposedColumnMapping]
+    unmatched_columns: list[ProposedUnmatchedColumn]
+    # Empty whenever the job has a linked PO: matching answers the unknown-SKU
+    # question deterministically there (an unmatched SKU is a receiving
+    # exception), so a proposal would be output nobody reads.
+    unknown_sku_proposals: list[UnknownSkuProposal] = Field(default_factory=list)
+    unknown_sku_resolutions: dict[int, Literal["create", "skip"]] = Field(
+        default_factory=dict
+    )
+    po_guid: uuid.UUID | None = None
+    prior_mapping_note: str | None = None
+    prior_raw_upload_urns: list[str] = Field(default_factory=list)
+    overall_confidence: float | None = None
+    narrative: str = ""
+    tool_calls: list[AgentToolCall] = Field(default_factory=list)
