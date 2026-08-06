@@ -5,6 +5,7 @@ import type {
   PutawayTaskCreate,
   PutawayTaskUpdate,
   PutawayTaskResponse,
+  SuggestLocationResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/putaway-tasks`;
@@ -58,6 +59,16 @@ export const putawayTaskService = {
 
   delete(guid: string) {
     return apiFetch<null>(`${BASE}/${guid}`, { method: "DELETE" });
+  },
+
+  // Asks the Putaway Planner Agent to score the warehouse's storage locations.
+  // Takes no body. Persists its answer onto the task and leaves the status at
+  // "pending", so call it once per task, not once per modal open — and only
+  // while the task is still pending, since any other status is a 409.
+  suggestLocation(taskGuid: string) {
+    return apiFetch<SuggestLocationResponse>(`${BASE}/${taskGuid}/suggest-location`, {
+      method: "POST",
+    });
   },
 
   confirmPlacement(taskGuid: string, locationGuid?: string) {

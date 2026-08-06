@@ -26,6 +26,7 @@ import {
   useMinDuration,
 } from "@/components/agents/AgentActivityIndicator"
 import { recognitionNote } from "@/components/agents/agent-note"
+import { REVIEW_CONFIDENCE } from "@/components/agents/constants"
 import { AiFilledField } from "@/components/agents/AiFilledField"
 import { AiRationaleHint } from "@/components/agents/AiRationaleHint"
 import { NeedsReviewBadge } from "@/components/agents/NeedsReviewBadge"
@@ -50,9 +51,6 @@ const FIELD_LABELS: Record<CanonicalField, string> = {
 }
 
 const IGNORE_VALUE = "__ignore__"
-
-/** Below this, the agent's own answer is not good enough to hand over unread. */
-const REVIEW_CONFIDENCE = 0.7
 
 export function MapColumnsStep({
   preview,

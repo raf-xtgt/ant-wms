@@ -1,5 +1,6 @@
 "use client"
 
+import { Sparkles } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { PutawayTaskBoardItem } from "@/lib/api/model"
@@ -58,7 +59,14 @@ export function PutawayTable({
               onClick={() => onViewDetails(task)}
             >
               <td className="px-6 py-2.5">
-                <p className="font-medium text-foreground">{task.product_sku}</p>
+                <p className="flex items-center gap-1.5 font-medium text-foreground">
+                  {task.product_sku}
+                  {/* Glance-level "this one got an AI assist" — the rationale
+                      lives in the drawer and the assign modal. */}
+                  {task.ai_confidence !== null && (
+                    <Sparkles className="size-3 shrink-0 text-violet-500" />
+                  )}
+                </p>
                 <p className="text-xs text-muted-foreground">{task.product_name}</p>
               </td>
               <td className="px-6 py-2.5 text-right tabular-nums">{task.quantity}</td>

@@ -1,5 +1,6 @@
 "use client"
 
+import { Sparkles } from "lucide-react"
 import {
   Sheet,
   SheetContent,
@@ -9,6 +10,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
+import { AiRationaleHint } from "@/components/agents/AiRationaleHint"
 import type { PutawayTaskBoardItem } from "@/lib/api/model"
 
 interface PutawayTaskDetailDrawerProps {
@@ -65,6 +67,15 @@ export function PutawayTaskDetailDrawer({
               <p className="mt-1 font-medium text-foreground">{locationCode}</p>
             ) : (
               <p className="mt-1 text-muted-foreground">Location details unavailable.</p>
+            )}
+
+            {task.ai_allocation_rationale && (
+              <AiRationaleHint rationale={task.ai_allocation_rationale}>
+                <p className="mt-2 flex w-fit cursor-help items-center gap-1.5 text-xs text-violet-600 dark:text-violet-400">
+                  <Sparkles className="size-3.5 shrink-0" />
+                  Suggested by Putaway Planner Agent
+                </p>
+              </AiRationaleHint>
             )}
           </div>
 

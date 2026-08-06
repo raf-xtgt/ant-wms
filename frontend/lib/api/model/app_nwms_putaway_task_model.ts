@@ -67,3 +67,31 @@ export interface PutawayTaskBoardResponse {
   total: number;
   counts: PutawayStatusCounts;
 }
+
+// ---------------------------------------------------------------------------
+// Putaway Planner Agent — location suggestion
+// ---------------------------------------------------------------------------
+
+/**
+ * What the agent chose, and why. The call persists `suggested_location_guid`,
+ * `ai_confidence` and `ai_allocation_rationale` onto the task and leaves its
+ * status at "pending", so it belongs in the human's assign checkpoint rather
+ * than replacing it.
+ */
+export interface SuggestLocationResponse {
+  guid: string;
+  suggested_location_guid: string;
+  suggested_location_code: string | null;
+  /**
+   * A percentage, 0–100 — NOT the 0–1 scale the mapping agent uses. The backend
+   * stores `confidence * 100`, so compare against a 0–1 threshold as
+   * `ai_confidence / 100`.
+   */
+  ai_confidence: number;
+  /** Already prose covering pick-path cost, demand bias and consolidation. */
+  ai_allocation_rationale: string;
+  pick_path_cost: number;
+  demand_tag: string | null;
+  consolidation: boolean;
+  candidates_evaluated: number;
+}

@@ -153,6 +153,7 @@ export function PutawayTab() {
         <AssignLocationModal
           task={assigningTask}
           onClose={() => setAssigningTask(null)}
+          onSuggested={refresh}
           onAssigned={() => {
             setAssigningTask(null)
             refresh()
