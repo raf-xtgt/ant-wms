@@ -25,14 +25,25 @@ async def list_products(
     db: DbDep,
     tenant_guid: TenantDep,
     category: str | None = Query(default=None),
+    classification: str | None = Query(
+        default=None,
+        pattern="^(stable-demand|trending-up|declining-demand)$",
+        description="Filter on the Market Trend Analyst's demand classification",
+    ),
     search: str | None = Query(default=None, description="Case-insensitive match on SKU or name"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
 ):
-    """Lists products for the current tenant, optionally filtered by category and/or search term."""
+    """Lists products for the current tenant, optionally filtered by category, demand
+    classification, and/or search term."""
     service = ProductService(db)
     products, _ = await service.list_products(
-        tenant_guid, category=category, search=search, skip=skip, limit=limit
+        tenant_guid,
+        category=category,
+        classification=classification,
+        search=search,
+        skip=skip,
+        limit=limit,
     )
     return products
 

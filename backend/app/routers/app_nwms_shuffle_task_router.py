@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.dependencies import DbDep, TenantDep
 from app.schemas.app_nwms_shuffle_task_schema import (
+    ShuffleTaskBoardResponse,
     ShuffleTaskCreate,
     ShuffleTaskUpdate,
     ShuffleTaskResponse,
@@ -39,6 +40,34 @@ async def list_shuffle_tasks(
         tenant_guid, warehouse_guid=warehouse_guid, status=status_filter, skip=skip, limit=limit
     )
     return tasks
+
+
+# Declared above /{task_guid} so the literal "board" segment isn't swallowed by
+# the path parameter.
+@router.get("/board", response_model=ShuffleTaskBoardResponse)
+async def get_shuffle_board(
+    db: DbDep,
+    tenant_guid: TenantDep,
+    warehouse_guid: uuid.UUID | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None, description="Case-insensitive match on product SKU or name"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100),
+):
+    """Lists shuffle tasks joined with product and location display fields.
+
+    The status counts always span every status, even when `status` narrows the
+    page — they're facets, not a summary of the current filter.
+    """
+    service = ShuffleTaskService(db)
+    return await service.get_board(
+        tenant_guid,
+        warehouse_guid=warehouse_guid,
+        status=status_filter,
+        search=search,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.get("/{task_guid}", response_model=ShuffleTaskResponse)

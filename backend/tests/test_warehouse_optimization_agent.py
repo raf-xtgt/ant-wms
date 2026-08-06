@@ -646,6 +646,76 @@ class TestFullCycleIntegration:
         # LLM should not have been called for stale SKUs
         mock_narrate.assert_not_called()
 
+        # The count says how many; stale_skipped says which and why, which is
+        # what a per-SKU tooltip needs.
+        assert [s["sku"] for s in result["stale_skipped"]] == ["STALE-SKU"]
+        skipped = result["stale_skipped"][0]
+        assert "No lineage edge" in skipped["reason"]
+        # Nothing to compare against on this path — there was no classification
+        # timestamp and no failure to sit after it.
+        assert skipped["lineage_timestamp_ms"] is None
+        assert skipped["assertion_failure_after_ms"] is None
+
+    @pytest.mark.asyncio
+    async def test_stale_skipped_carries_assertion_timestamps(
+        self, client: AsyncClient, db_session: AsyncSession, fake_datahub
+    ):
+        """The other staleness path — a failure timestamped after classification
+        — is the one that populates both timestamps, and it's what §4.3's
+        tooltip actually renders."""
+        from app.services.datahub_optimization_publisher import sku_dataset_urn
+
+        response = await client.post("/auth/setup-test-tenant")
+        payload = response.json()
+        headers = {"Authorization": f"Bearer {payload['access_token']}"}
+        tenant_guid = uuid.UUID(payload["tenant"]["guid"])
+
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        product = Product(
+            tenant_guid=tenant_guid,
+            sku="STALE-ASSERT",
+            name="Classified Before A Failure",
+            unit_cost=5.0,
+            reorder_point=3,
+            demand_classification="trending-up",
+            last_analysis_date=now - timedelta(hours=2),
+        )
+        db_session.add(product)
+        await db_session.commit()
+
+        # Classified at T=1000, source data failed its freshness assertion at
+        # T=1500 — after the tag was written, so the tag can't be trusted.
+        sku_urn = str(sku_dataset_urn(tenant_guid, "STALE-ASSERT"))
+        fake_datahub._graph.aspect_responses[(sku_urn, UpstreamLineageClass)] = (
+            _make_lineage_aspect(1000)
+        )
+        fake_datahub._graph.graphql_response = _make_graphql_assertion_response([
+            {"type": "FAILURE", "timestampMillis": 1500},
+            {"type": "SUCCESS", "timestampMillis": 500},
+        ])
+
+        with patch(
+            "app.agents.warehouse_optimization.narrate_reslot.generate_rationale",
+            new_callable=AsyncMock,
+            return_value="Should not be called",
+        ) as mock_narrate:
+            resp = await client.post(
+                "/api/nwms/agents/warehouse-optimization/run",
+                headers=headers,
+                timeout=30.0,
+            )
+
+        assert resp.status_code == 200
+        result = resp.json()
+        assert result["tasks_created"] == 0
+        mock_narrate.assert_not_called()
+
+        assert [s["sku"] for s in result["stale_skipped"]] == ["STALE-ASSERT"]
+        skipped = result["stale_skipped"][0]
+        assert skipped["lineage_timestamp_ms"] == 1000
+        assert skipped["assertion_failure_after_ms"] == 1500
+        assert "1500" in skipped["reason"] and "1000" in skipped["reason"]
+
     @pytest.mark.asyncio
     async def test_cycle_writes_one_decision_process_per_task(
         self, client: AsyncClient, fake_datahub, setup_warehouse_with_misslotted_stock

@@ -50,6 +50,10 @@ class OptimizationCycleResult:
     well_placed_count: int = 0
     tasks_created: int = 0
     tasks: list[dict] = field(default_factory=list)
+    # Per-SKU detail behind stale_skipped_count — which SKU, why, and the two
+    # timestamps that make the verdict checkable. Redundant with the count, but
+    # the count is what existing callers assert on.
+    stale_skipped: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -96,6 +100,12 @@ async def run_cycle(
         if staleness.stale:
             logger.info("  SKU %s: stale — %s", product.sku, staleness.reason)
             result.stale_skipped_count += 1
+            result.stale_skipped.append({
+                "sku": product.sku,
+                "reason": staleness.reason,
+                "lineage_timestamp_ms": staleness.lineage_timestamp_ms,
+                "assertion_failure_after_ms": staleness.assertion_failure_after_ms,
+            })
             continue
 
         # ------------------------------------------------------------------

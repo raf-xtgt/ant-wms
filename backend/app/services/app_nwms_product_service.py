@@ -62,6 +62,7 @@ class ProductService:
         self,
         tenant_guid: uuid.UUID,
         category: str | None = None,
+        classification: str | None = None,
         search: str | None = None,
         skip: int = 0,
         limit: int = 100,
@@ -72,6 +73,10 @@ class ProductService:
         if category:
             query = query.where(Product.category == category)
             count_query = count_query.where(Product.category == category)
+
+        if classification:
+            query = query.where(Product.demand_classification == classification)
+            count_query = count_query.where(Product.demand_classification == classification)
 
         if search:
             search_filter = or_(Product.sku.ilike(f"%{search}%"), Product.name.ilike(f"%{search}%"))

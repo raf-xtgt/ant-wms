@@ -478,6 +478,13 @@ async def main() -> int:
                 print(f"      DataHub: tag={t['datahub_tag']}, doc={t['datahub_doc']}, "
                       f"process={t['datahub_process']}")
 
+        if result["stale_skipped"]:
+            print("\n  Stale SKUs skipped:")
+            for s in result["stale_skipped"]:
+                print(f"    {s['sku']}: {s['reason']}")
+                print(f"      classified at={s['lineage_timestamp_ms']}ms, "
+                      f"failure after={s['assertion_failure_after_ms']}ms")
+
         if result["errors"]:
             print(f"\n  ⚠ Errors: {result['errors']}")
 
@@ -509,6 +516,25 @@ async def main() -> int:
 
         assert result["stale_skipped_count"] >= 1, "Expected at least 1 stale skip"
         print(f"  ✓ stale_skipped_count = {result['stale_skipped_count']}")
+
+        # The aggregate count alone can't back §4.3's per-SKU tooltip. This is
+        # the scenario the unit tests can only mock: a real lineage timestamp and
+        # a real assertion failure timestamp, both read back off live GMS.
+        stale_detail = [s for s in result["stale_skipped"] if s["sku"] == stale_sku]
+        assert stale_detail, f"Expected {stale_sku} in stale_skipped, got {result['stale_skipped']}"
+        detail = stale_detail[0]
+        assert detail["reason"], "stale_skipped entry carries no reason"
+        assert detail["lineage_timestamp_ms"] is not None, (
+            "Expected a real classification timestamp from the lineage edge"
+        )
+        assert detail["assertion_failure_after_ms"] is not None, (
+            "Expected a real assertion failure timestamp after that classification"
+        )
+        assert detail["assertion_failure_after_ms"] > detail["lineage_timestamp_ms"], (
+            "The failure must postdate the classification — that's what makes it stale"
+        )
+        print(f"  ✓ stale_skipped names {stale_sku} with live timestamps "
+              f"({detail['lineage_timestamp_ms']}ms → {detail['assertion_failure_after_ms']}ms)")
 
         # ==================================================================
         # SCENARIO 3 — the Decision Provenance process entity (§7)

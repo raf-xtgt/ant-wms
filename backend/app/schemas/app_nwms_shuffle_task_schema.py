@@ -37,3 +37,30 @@ class ShuffleTaskResponse(ShuffleTaskBase):
     updated_date: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ShuffleTaskBoardItem(ShuffleTaskResponse):
+    """A task pre-joined with the display fields the reslot board needs.
+
+    Both location codes are non-optional: unlike a putaway task's suggested /
+    confirmed locations, a shuffle task's from/to are NOT NULL by the time the
+    row exists, so these are inner joins that can't come back empty.
+    """
+
+    product_sku: str
+    product_name: str
+    from_location_code: str
+    to_location_code: str
+
+
+class ShuffleStatusCounts(BaseModel):
+    total: int
+    open: int  # pending + in-progress — still actionable
+    completed: int
+    cancelled: int
+
+
+class ShuffleTaskBoardResponse(BaseModel):
+    items: list[ShuffleTaskBoardItem]
+    total: int
+    counts: ShuffleStatusCounts

@@ -132,6 +132,20 @@ class OptimizationTaskResponse(BaseModel):
     datahub_process: str
 
 
+class StaleSkippedSkuResponse(BaseModel):
+    """Why one SKU was skipped by the staleness gate.
+
+    `stale_skipped_count` says how many; this says which, and on what evidence.
+    Both timestamps are null when the skip was for a missing lineage edge rather
+    than an assertion failure — there was nothing to compare.
+    """
+
+    sku: str
+    reason: Optional[str] = None
+    lineage_timestamp_ms: Optional[int] = None
+    assertion_failure_after_ms: Optional[int] = None
+
+
 class WarehouseOptimizationCycleResponse(BaseModel):
     """Full response from POST /agents/warehouse-optimization/run."""
 
@@ -142,6 +156,7 @@ class WarehouseOptimizationCycleResponse(BaseModel):
     well_placed_count: int = 0
     tasks_created: int = 0
     tasks: list[OptimizationTaskResponse] = Field(default_factory=list)
+    stale_skipped: list[StaleSkippedSkuResponse] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
 
@@ -174,6 +189,7 @@ async def run_warehouse_optimization(
     )
 
     tasks = [OptimizationTaskResponse(**t) for t in result.tasks]
+    stale_skipped = [StaleSkippedSkuResponse(**s) for s in result.stale_skipped]
 
     return WarehouseOptimizationCycleResponse(
         status=result.status,
@@ -183,5 +199,6 @@ async def run_warehouse_optimization(
         well_placed_count=result.well_placed_count,
         tasks_created=result.tasks_created,
         tasks=tasks,
+        stale_skipped=stale_skipped,
         errors=result.errors,
     )
