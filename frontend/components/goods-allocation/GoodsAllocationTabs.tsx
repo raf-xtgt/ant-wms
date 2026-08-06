@@ -1,22 +1,36 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { cn } from "@/lib/utils"
 import { InventoryTab } from "@/components/goods-allocation/inventory/InventoryTab"
+import { PurchaseOrderTab } from "@/components/goods-allocation/purchase-order/PurchaseOrderTab"
 import { GrnTab } from "@/components/goods-allocation/grn/GrnTab"
 import { PutawayTab } from "@/components/goods-allocation/putaway/PutawayTab"
 
-type GoodsAllocationTab = "inventory" | "grn" | "putaway"
+type GoodsAllocationTab = "inventory" | "purchase-order" | "grn" | "putaway"
 
-// Workflow order: both GRN and Putaway depend on products already existing.
+// Workflow order: everything downstream of Inventory depends on products already
+// existing, and a PO is the expectation a GRN optionally reconciles against — so
+// it sits before GRN, never after.
 const TABS: { id: GoodsAllocationTab; label: string }[] = [
   { id: "inventory", label: "Inventory" },
+  { id: "purchase-order", label: "Purchase Order" },
   { id: "grn", label: "GRN" },
   { id: "putaway", label: "Putaway" },
 ]
 
 export function GoodsAllocationTabs() {
   const [activeTab, setActiveTab] = useState<GoodsAllocationTab>("inventory")
+  // The GRN tab's LINKED PO column hands a guid up here; the PO tab picks it up
+  // and opens that PO's detail panel once it mounts.
+  const [focusPoGuid, setFocusPoGuid] = useState<string | null>(null)
+
+  const handleOpenPurchaseOrder = useCallback((poGuid: string) => {
+    setFocusPoGuid(poGuid)
+    setActiveTab("purchase-order")
+  }, [])
+
+  const handleFocusHandled = useCallback(() => setFocusPoGuid(null), [])
 
   return (
     <>
@@ -45,7 +59,10 @@ export function GoodsAllocationTabs() {
 
       <div className="flex flex-1 flex-col overflow-hidden">
         {activeTab === "inventory" && <InventoryTab />}
-        {activeTab === "grn" && <GrnTab />}
+        {activeTab === "purchase-order" && (
+          <PurchaseOrderTab focusPoGuid={focusPoGuid} onFocusHandled={handleFocusHandled} />
+        )}
+        {activeTab === "grn" && <GrnTab onOpenPurchaseOrder={handleOpenPurchaseOrder} />}
         {activeTab === "putaway" && <PutawayTab />}
       </div>
     </>

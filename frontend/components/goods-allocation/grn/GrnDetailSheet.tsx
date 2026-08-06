@@ -6,6 +6,7 @@ import { grnItemService, grnService } from "@/lib/api/service"
 import type {
   GrnItemListResponse,
   GrnResponse,
+  PurchaseOrderResponse,
   WarehouseResponse,
 } from "@/lib/api/model"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -27,6 +28,7 @@ import { FinalizeGrnDialog } from "@/components/goods-allocation/grn/FinalizeGrn
 interface GrnDetailSheetProps {
   grn: GrnResponse
   warehouses: WarehouseResponse[]
+  purchaseOrders: PurchaseOrderResponse[]
   onClose: () => void
   /** Fired whenever the GRN or its lines changed, so the list behind can refresh. */
   onChanged: () => void
@@ -38,6 +40,7 @@ const PAGE_SIZE = 25
 export function GrnDetailSheet({
   grn: initialGrn,
   warehouses,
+  purchaseOrders,
   onClose,
   onChanged,
   onDeleted,
@@ -56,6 +59,11 @@ export function GrnDetailSheet({
   const isFinal = grn.doc_status === "FINAL"
   const warehouseName =
     (grn.warehouse_guid && warehouses.find((w) => w.guid === grn.warehouse_guid)?.name) || "—"
+  // The link is set once at creation and never changes, so it is always read-only
+  // here — Draft or Final.
+  const linkedPoNumber = grn.po_guid
+    ? (purchaseOrders.find((po) => po.guid === grn.po_guid)?.po_number ?? "Linked PO")
+    : null
 
   const fetchItems = useCallback(
     async (currentPage: number) => {
@@ -130,7 +138,9 @@ export function GrnDetailSheet({
                 {isFinal ? "Final" : "Draft"}
               </Badge>
               <span>
-                {warehouseName} · Created {new Date(grn.created_date).toISOString().slice(0, 10)}
+                {warehouseName}
+                {linkedPoNumber && ` · Linked to ${linkedPoNumber}`} · Created{" "}
+                {new Date(grn.created_date).toISOString().slice(0, 10)}
               </span>
             </p>
           </SheetHeader>
@@ -164,6 +174,15 @@ export function GrnDetailSheet({
                     </SelectContent>
                   </Select>
                 )}
+              </div>
+              <div className="space-y-1.5">
+                <Label>Linked Purchase Order</Label>
+                <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+                  {linkedPoNumber ?? (
+                    <span className="text-muted-foreground">— off-PO receipt</span>
+                  )}{" "}
+                  <span className="text-xs text-muted-foreground">(read-only)</span>
+                </p>
               </div>
             </div>
 
@@ -205,6 +224,10 @@ export function GrnDetailSheet({
                 <GrnLineItemsTable
                   items={items}
                   editable={!isFinal}
+                  // The match only exists once a PO-linked GRN has been finalized;
+                  // on an off-PO GRN the column is absent entirely, not empty.
+                  showMatch={isFinal && grn.po_guid !== null}
+                  linkedPoNumber={linkedPoNumber}
                   onEdit={setEditingItem}
                   onDelete={handleDeleteItem}
                 />
@@ -269,6 +292,9 @@ export function GrnDetailSheet({
         <GrnItemFormDrawer
           grnGuid={grn.guid}
           warehouseGuid={grn.warehouse_guid}
+          // On a PO-linked GRN the deterministic match decides whether a SKU
+          // belongs on this receipt — not a human guess made while typing (§4.4).
+          allowProductCreate={grn.po_guid === null}
           item={editingItem}
           onClose={() => {
             setAddingItem(false)
@@ -298,6 +324,7 @@ export function GrnDetailSheet({
         <FinalizeGrnDialog
           grn={grn}
           itemCount={grn.item_count}
+          linkedPoNumber={linkedPoNumber}
           onClose={() => setConfirmingFinalize(false)}
           onFinalized={(updated) => {
             setConfirmingFinalize(false)

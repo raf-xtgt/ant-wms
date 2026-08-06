@@ -15,6 +15,8 @@ interface ConfirmStepProps {
   preview: GrnColumnPreviewResponse
   findings: GrnValidationFindingsResponse | null
   resolutions: GrnUnknownSkuResolutions
+  /** Set when the upload named a PO — the lines get matched against it on commit. */
+  poNumber: string | null
   commitResult: GrnCommitResponse | null
   onBack: () => void
   onCancel: () => void
@@ -26,6 +28,7 @@ export function ConfirmStep({
   preview,
   findings,
   resolutions,
+  poNumber,
   commitResult,
   onBack,
   onCancel,
@@ -36,9 +39,13 @@ export function ConfirmStep({
   const [error, setError] = useState<string | null>(null)
 
   const unknownSkus = findings?.unknown_skus ?? []
-  // Step 3 defaults every unknown SKU to "create", so an unanswered row counts
-  // as a create here too — matching what the commit call will actually send.
-  const toCreate = unknownSkus.filter((u) => (resolutions[u.row] ?? "create") === "create")
+  // Step 3 defaults every unknown SKU to "create" off-PO and "skip" PO-linked, so
+  // an unanswered row follows the same default here — matching what the commit
+  // call will actually send.
+  const defaultAction = poNumber ? "skip" : "create"
+  const toCreate = unknownSkus.filter(
+    (u) => (resolutions[u.row] ?? defaultAction) === "create"
+  )
   const toSkip = unknownSkus.length - toCreate.length
   const itemsToCreate = (findings?.valid_rows ?? 0) - toSkip
   const skippedRows = (findings?.invalid_rows ?? 0) + toSkip
@@ -51,7 +58,7 @@ export function ConfirmStep({
       // defaults — the backend skips anything it has no resolution for.
       const payload: GrnUnknownSkuResolutions = {}
       for (const unknown of unknownSkus) {
-        payload[unknown.row] = resolutions[unknown.row] ?? "create"
+        payload[unknown.row] = resolutions[unknown.row] ?? defaultAction
       }
       onCommitted(await grnImportJobService.commit(preview.job_guid, payload))
     } catch (err: unknown) {
@@ -74,6 +81,14 @@ export function ConfirmStep({
               product{commitResult.products_created === 1 ? "" : "s"},{" "}
               {commitResult.skipped_count} row{commitResult.skipped_count === 1 ? "" : "s"} skipped.
             </p>
+            {commitResult.match_summary && (
+              <p className="mt-1 text-emerald-700/80 dark:text-emerald-400/80">
+                Matched against the linked PO: {commitResult.match_summary.matched_count} matched,{" "}
+                {commitResult.match_summary.variance_count} quantity variance,{" "}
+                {commitResult.match_summary.exception_count} receiving exception
+                {commitResult.match_summary.exception_count === 1 ? "" : "s"} held back.
+              </p>
+            )}
           </div>
         </div>
 
@@ -113,6 +128,14 @@ export function ConfirmStep({
           inventory + putaway tasks are created right away.
         </span>
       </div>
+
+      {poNumber && (
+        <p className="text-sm text-muted-foreground">
+          Line items will then be matched against {poNumber} — matched and quantity-variance lines
+          create inventory and putaway tasks; receiving-exception lines are held back until you
+          resolve them.
+        </p>
+      )}
 
       {error && (
         <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">

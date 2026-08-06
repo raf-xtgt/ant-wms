@@ -6,6 +6,7 @@ import { grnImportJobService, warehouseService } from "@/lib/api/service"
 import type { GrnColumnPreviewResponse, WarehouseResponse } from "@/lib/api/model"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -17,7 +18,9 @@ import {
 
 interface UploadStepProps {
   warehouseGuid: string
+  poNumber: string
   onWarehouseChange: (guid: string) => void
+  onPoNumberChange: (poNumber: string) => void
   onUploaded: (preview: GrnColumnPreviewResponse) => void
   onCancel: () => void
 }
@@ -31,7 +34,9 @@ function isAcceptedFile(candidate: File): boolean {
 
 export function UploadStep({
   warehouseGuid,
+  poNumber,
   onWarehouseChange,
+  onPoNumberChange,
   onUploaded,
   onCancel,
 }: UploadStepProps) {
@@ -71,7 +76,9 @@ export function UploadStep({
     setUploading(true)
     setError(null)
     try {
-      onUploaded(await grnImportJobService.upload(file, warehouseGuid))
+      onUploaded(
+        await grnImportJobService.upload(file, warehouseGuid, poNumber.trim() || undefined)
+      )
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to upload file")
     } finally {
@@ -98,6 +105,23 @@ export function UploadStep({
         <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
           <Info className="mt-0.5 size-3.5 shrink-0" />
           GRN number is generated automatically.
+        </p>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="grn-upload-po">PO Number (optional)</Label>
+        <Input
+          id="grn-upload-po"
+          value={poNumber}
+          onChange={(e) => onPoNumberChange(e.target.value)}
+          placeholder="PO-10004"
+        />
+        <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            Must match an existing Final PO for this tenant, or the upload is refused outright
+            rather than silently importing unmatched.
+          </span>
         </p>
       </div>
 

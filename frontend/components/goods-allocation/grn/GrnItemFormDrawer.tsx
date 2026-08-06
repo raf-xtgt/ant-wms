@@ -27,6 +27,13 @@ import {
 interface GrnItemFormDrawerProps {
   grnGuid: string
   warehouseGuid: string | null
+  /**
+   * False on a PO-linked GRN: the picker still selects an existing product, but
+   * the "create new product" shortcut is withheld, because the deterministic
+   * match — not a human guess made line-by-line while typing — is what judges
+   * whether a SKU belongs on this receipt (§4.4).
+   */
+  allowProductCreate?: boolean
   /** Present when editing — the product picker locks and only the other fields move. */
   item: GrnItemListResponse | null
   onClose: () => void
@@ -38,6 +45,7 @@ const NO_LOCATION_VALUE = "__none__"
 export function GrnItemFormDrawer({
   grnGuid,
   warehouseGuid,
+  allowProductCreate = true,
   item,
   onClose,
   onSaved,
@@ -222,10 +230,21 @@ export function GrnItemFormDrawer({
                     <p className="text-sm text-muted-foreground">
                       No match for &quot;{trimmedSearch}&quot;
                     </p>
-                    <Button size="xs" variant="outline" onClick={startCreatingProduct}>
-                      <Plus className="size-3" />
-                      Create new product &quot;{trimmedSearch}&quot;
-                    </Button>
+                    {allowProductCreate ? (
+                      <Button size="xs" variant="outline" onClick={startCreatingProduct}>
+                        <Plus className="size-3" />
+                        Create new product &quot;{trimmedSearch}&quot;
+                      </Button>
+                    ) : (
+                      <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                        <Info className="mt-0.5 size-3.5 shrink-0" />
+                        <span>
+                          This GRN is linked to a purchase order, so a new product can&apos;t be
+                          created from here — whether a SKU belongs on this receipt is decided by
+                          matching against the PO when the GRN is finalized.
+                        </span>
+                      </p>
+                    )}
                   </div>
                 )}
               </>

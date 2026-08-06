@@ -16,6 +16,8 @@ import { Button } from "@/components/ui/button"
 interface FinalizeGrnDialogProps {
   grn: GrnResponse
   itemCount: number
+  /** Present when the GRN is PO-linked — finalizing then runs the 2-way match first. */
+  linkedPoNumber?: string | null
   onClose: () => void
   onFinalized: (grn: GrnResponse) => void
 }
@@ -23,6 +25,7 @@ interface FinalizeGrnDialogProps {
 export function FinalizeGrnDialog({
   grn,
   itemCount,
+  linkedPoNumber,
   onClose,
   onFinalized,
 }: FinalizeGrnDialogProps) {
@@ -51,11 +54,34 @@ export function FinalizeGrnDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <p className="text-sm text-muted-foreground">
-          {itemCount} line item{itemCount === 1 ? "" : "s"} will create unlocated inventory and{" "}
-          {itemCount} putaway task{itemCount === 1 ? "" : "s"} (visible on the Putaway tab right
-          after).
-        </p>
+        {linkedPoNumber ? (
+          <div className="space-y-2 text-sm text-muted-foreground">
+            <p>
+              {itemCount} line item{itemCount === 1 ? "" : "s"} will be matched against{" "}
+              {linkedPoNumber} before any inventory or putaway task is created:
+            </p>
+            <ul className="ml-4 list-disc space-y-1">
+              <li>
+                Lines on the PO, within ordered quantity → <strong>matched</strong>, downstream rows
+                created
+              </li>
+              <li>
+                Lines on the PO, over-received → flagged <strong>quantity_variance</strong>, rows
+                still created
+              </li>
+              <li>
+                Lines not on the PO at all → flagged <strong>receiving_exception</strong>, NO rows
+                created until you resolve them
+              </li>
+            </ul>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {itemCount} line item{itemCount === 1 ? "" : "s"} will create unlocated inventory and{" "}
+            {itemCount} putaway task{itemCount === 1 ? "" : "s"} (visible on the Putaway tab right
+            after).
+          </p>
+        )}
 
         {error && (
           <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">

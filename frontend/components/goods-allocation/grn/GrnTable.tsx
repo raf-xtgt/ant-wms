@@ -1,7 +1,11 @@
 "use client"
 
 import { FileText, Lock, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
-import type { GrnResponse, WarehouseResponse } from "@/lib/api/model"
+import type {
+  GrnResponse,
+  PurchaseOrderResponse,
+  WarehouseResponse,
+} from "@/lib/api/model"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -14,9 +18,12 @@ import {
 interface GrnTableProps {
   grns: GrnResponse[]
   warehouses: WarehouseResponse[]
+  purchaseOrders: PurchaseOrderResponse[]
   onView: (grn: GrnResponse) => void
   onEdit: (grn: GrnResponse) => void
   onDelete: (grn: GrnResponse) => void
+  /** Absent when the tab is rendered without a PO tab to jump to. */
+  onOpenPurchaseOrder?: (poGuid: string) => void
 }
 
 // The operational status only starts progressing once the document is Final —
@@ -35,8 +42,17 @@ function formatDate(value: string): string {
   return Number.isNaN(parsed.getTime()) ? "—" : parsed.toISOString().slice(0, 10)
 }
 
-export function GrnTable({ grns, warehouses, onView, onEdit, onDelete }: GrnTableProps) {
+export function GrnTable({
+  grns,
+  warehouses,
+  purchaseOrders,
+  onView,
+  onEdit,
+  onDelete,
+  onOpenPurchaseOrder,
+}: GrnTableProps) {
   const warehouseNames = new Map(warehouses.map((w) => [w.guid, w.name]))
+  const poNumbers = new Map(purchaseOrders.map((po) => [po.guid, po.po_number]))
 
   return (
     <table className="w-full text-left text-sm">
@@ -44,6 +60,7 @@ export function GrnTable({ grns, warehouses, onView, onEdit, onDelete }: GrnTabl
         <tr className="border-b border-border text-xs font-medium tracking-wide text-muted-foreground uppercase">
           <th className="px-6 py-2.5">GRN Number</th>
           <th className="px-6 py-2.5">Warehouse</th>
+          <th className="px-6 py-2.5">Linked PO</th>
           <th className="px-6 py-2.5">Doc Status</th>
           <th className="px-6 py-2.5">Status</th>
           <th className="px-6 py-2.5 text-right">Items</th>
@@ -65,6 +82,26 @@ export function GrnTable({ grns, warehouses, onView, onEdit, onDelete }: GrnTabl
               <td className="px-6 py-2.5 font-medium text-foreground">{grn.grn_number}</td>
               <td className="px-6 py-2.5 text-muted-foreground">
                 {(grn.warehouse_guid && warehouseNames.get(grn.warehouse_guid)) || "—"}
+              </td>
+              {/* "—" is an off-PO / ad hoc receipt, still fully supported. */}
+              <td className="px-6 py-2.5" onClick={(e) => e.stopPropagation()}>
+                {grn.po_guid ? (
+                  onOpenPurchaseOrder ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPurchaseOrder(grn.po_guid as string)}
+                      className="text-foreground underline-offset-4 hover:underline"
+                    >
+                      {poNumbers.get(grn.po_guid) ?? "Linked PO"}
+                    </button>
+                  ) : (
+                    <span className="text-foreground">
+                      {poNumbers.get(grn.po_guid) ?? "Linked PO"}
+                    </span>
+                  )
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
               </td>
               <td className="px-6 py-2.5">
                 <Badge variant={isFinal ? "secondary" : "outline"}>

@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { CheckCircle2, ClipboardList, Plus, Upload } from "lucide-react"
-import { grnService, warehouseService } from "@/lib/api/service"
+import { grnService, purchaseOrderService, warehouseService } from "@/lib/api/service"
 import type {
   GrnCommitResponse,
   GrnDocStatus,
   GrnResponse,
+  PurchaseOrderResponse,
   WarehouseResponse,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
@@ -19,9 +20,17 @@ import { GrnUploadWizard } from "@/components/goods-allocation/grn/GrnUploadWiza
 
 const PAGE_SIZE = 25
 
-export function GrnTab() {
+interface GrnTabProps {
+  /** Lets the LINKED PO column hand a guid back up to the tab bar (§4.2). */
+  onOpenPurchaseOrder?: (poGuid: string) => void
+}
+
+export function GrnTab({ onOpenPurchaseOrder }: GrnTabProps = {}) {
   const [grns, setGrns] = useState<GrnResponse[]>([])
   const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
+  // Resolves po_guid → po_number for the list column and feeds the New GRN
+  // drawer's picker, which only ever offers the Final ones.
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderResponse[]>([])
   const [loading, setLoading] = useState(true)
 
   const [search, setSearch] = useState("")
@@ -41,6 +50,10 @@ export function GrnTab() {
     warehouseService
       .list()
       .then(setWarehouses)
+      .catch((err) => console.error(err))
+    purchaseOrderService
+      .list({ limit: 100 })
+      .then(setPurchaseOrders)
       .catch((err) => console.error(err))
   }, [])
 
@@ -171,9 +184,11 @@ export function GrnTab() {
             <GrnTable
               grns={grns}
               warehouses={warehouses}
+              purchaseOrders={purchaseOrders}
               onView={setOpenGrn}
               onEdit={setOpenGrn}
               onDelete={setDeletingGrn}
+              onOpenPurchaseOrder={onOpenPurchaseOrder}
             />
             {(page > 0 || hasNextPage) && (
               <div className="mt-auto flex items-center justify-between border-t border-border px-6 py-2 text-xs text-muted-foreground">
@@ -207,6 +222,7 @@ export function GrnTab() {
       {creatingNew && (
         <NewGrnDrawer
           warehouses={warehouses}
+          purchaseOrders={purchaseOrders}
           onClose={() => setCreatingNew(false)}
           onCreated={(grn) => {
             setCreatingNew(false)
@@ -221,6 +237,7 @@ export function GrnTab() {
         <GrnDetailSheet
           grn={openGrn}
           warehouses={warehouses}
+          purchaseOrders={purchaseOrders}
           onClose={() => setOpenGrn(null)}
           onChanged={refresh}
           onDeleted={() => {

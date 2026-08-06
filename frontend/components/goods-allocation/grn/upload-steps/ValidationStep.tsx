@@ -1,6 +1,6 @@
 "use client"
 
-import { AlertTriangle, CheckCircle2 } from "lucide-react"
+import { AlertTriangle, CheckCircle2, Info } from "lucide-react"
 import type {
   GrnUnknownSkuAction,
   GrnUnknownSkuResolutions,
@@ -19,6 +19,8 @@ import {
 interface ValidationStepProps {
   findings: GrnValidationFindingsResponse
   resolutions: GrnUnknownSkuResolutions
+  /** Set when the upload named a PO — the per-row create/skip choice goes away. */
+  poNumber: string | null
   onResolutionsChange: (next: GrnUnknownSkuResolutions) => void
   onBack: () => void
   onCancel: () => void
@@ -28,6 +30,7 @@ interface ValidationStepProps {
 export function ValidationStep({
   findings,
   resolutions,
+  poNumber,
   onResolutionsChange,
   onBack,
   onCancel,
@@ -48,9 +51,14 @@ export function ValidationStep({
       {unknownSkus.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-sm">
-            <AlertTriangle className="size-4 text-amber-500" />
+            {poNumber ? (
+              <Info className="size-4 text-muted-foreground" />
+            ) : (
+              <AlertTriangle className="size-4 text-amber-500" />
+            )}
             <span>
-              {unknownSkus.length} row{unknownSkus.length === 1 ? "" : "s"} reference an unknown SKU:
+              {unknownSkus.length} row{unknownSkus.length === 1 ? "" : "s"} reference{" "}
+              {poNumber ? "a SKU not yet in your catalog:" : "an unknown SKU:"}
             </span>
           </div>
           <div className="max-h-48 overflow-y-auto rounded-md border border-border">
@@ -59,7 +67,7 @@ export function ValidationStep({
                 <tr className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
                   <th className="px-3 py-2">Row</th>
                   <th className="px-3 py-2">SKU</th>
-                  <th className="px-3 py-2">Action</th>
+                  {!poNumber && <th className="px-3 py-2">Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -67,30 +75,45 @@ export function ValidationStep({
                   <tr key={unknown.row} className="border-t border-border/60">
                     <td className="px-3 py-2 tabular-nums text-muted-foreground">{unknown.row}</td>
                     <td className="px-3 py-2 font-medium">{unknown.sku}</td>
-                    <td className="px-3 py-2">
-                      <Select
-                        value={resolutions[unknown.row] ?? "create"}
-                        onValueChange={(value) =>
-                          onResolutionsChange({
-                            ...resolutions,
-                            [unknown.row]: value as GrnUnknownSkuAction,
-                          })
-                        }
-                      >
-                        <SelectTrigger className="w-48">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="create">Create new product</SelectItem>
-                          <SelectItem value="skip">Skip this row</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </td>
+                    {poNumber ? (
+                      <td className="px-3 py-2 text-muted-foreground">will be skipped</td>
+                    ) : (
+                      <td className="px-3 py-2">
+                        <Select
+                          value={resolutions[unknown.row] ?? "create"}
+                          onValueChange={(value) =>
+                            onResolutionsChange({
+                              ...resolutions,
+                              [unknown.row]: value as GrnUnknownSkuAction,
+                            })
+                          }
+                        >
+                          <SelectTrigger className="w-48">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="create">Create new product</SelectItem>
+                            <SelectItem value="skip">Skip this row</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {poNumber && (
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <Info className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                This upload is linked to {poNumber}. Whether a known SKU belongs on this receipt is
+                decided deterministically by matching against that PO after import — not by a
+                create/skip choice made here. A completely unrecognized SKU still can&apos;t be
+                imported without a product to attach to, so those rows are skipped either way.
+              </span>
+            </p>
+          )}
         </div>
       )}
 
