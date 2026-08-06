@@ -20,6 +20,13 @@ export interface GrnItemUpdate {
   ai_allocation_rationale?: string | null;
 }
 
+/**
+ * The three outcomes a GRN line can have against its linked PO. Deterministic
+ * arithmetic, not an agent output — which is why it renders live rather than
+ * staying hidden like the `ai_*` fields.
+ */
+export type GrnMatchStatus = "matched" | "quantity_variance" | "receiving_exception";
+
 export interface GrnItemResponse {
   guid: string;
   tenant_guid: string;
@@ -32,6 +39,9 @@ export interface GrnItemResponse {
   target_location_guid: string | null;
   ai_confidence: number | null;
   ai_allocation_rationale: string | null;
+  // Both populated only when the parent GRN has a linked PO; null otherwise.
+  matched_po_item_guid: string | null;
+  match_status: GrnMatchStatus | null;
   created_date: string;
 }
 

@@ -5,6 +5,9 @@ export { whLayoutNodeLocationService } from "./app_nwms_wh_layout_node_location_
 export { productService } from "./app_nwms_product_service";
 export { inventoryBatchService } from "./app_nwms_inventory_batch_service";
 export { inventoryService } from "./app_nwms_inventory_service";
+export { entityHdrService } from "./app_nwms_entity_hdr_service";
+export { purchaseOrderService } from "./app_nwms_purchase_order_service";
+export { purchaseOrderItemService } from "./app_nwms_purchase_order_item_service";
 export { grnService } from "./app_nwms_grn_service";
 export { grnItemService } from "./app_nwms_grn_item_service";
 export { putawayTaskService } from "./app_nwms_putaway_task_service";
