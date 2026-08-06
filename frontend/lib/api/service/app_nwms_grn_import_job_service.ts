@@ -6,6 +6,7 @@ import type {
   GrnValidationFindingsResponse,
   GrnCommitResponse,
   GrnUnknownSkuResolutions,
+  GrnMappingProposalResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/grn-import-jobs`;
@@ -35,6 +36,16 @@ export const grnImportJobService = {
     formData.append("warehouse_guid", warehouseGuid);
     if (poNumber) formData.append("po_number", poNumber);
     return apiFetchForm<GrnColumnPreviewResponse>(`${BASE}/upload`, formData, token);
+  },
+
+  // Asks the Data Engineer Agent to read the uploaded columns. Takes no body —
+  // the job already knows the file. Slow (an LLM round trip) and best-effort:
+  // the wizard still works manually if this fails. A PO-linked job comes back
+  // with no unknown-SKU proposals; that judgement is the match's to make.
+  proposeMapping(jobGuid: string) {
+    return apiFetch<GrnMappingProposalResponse>(`${BASE}/${jobGuid}/propose-mapping`, {
+      method: "POST",
+    });
   },
 
   validateMapping(jobGuid: string, mapping: Record<string, string | null>) {

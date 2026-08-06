@@ -60,7 +60,13 @@ export function ConfirmStep({
       for (const unknown of unknownSkus) {
         payload[unknown.row] = resolutions[unknown.row] ?? defaultAction
       }
-      onCommitted(await grnImportJobService.commit(preview.job_guid, payload))
+      const result = await grnImportJobService.commit(preview.job_guid, payload)
+      // Demo hook, not UI: `openLastDataHubEntity()` in the browser console
+      // jumps straight to the raw upload this import created in DataHub.
+      if (typeof window !== "undefined" && result.datahub?.raw_dataset_urn) {
+        window.__lastImportDataHubUrn = result.datahub.raw_dataset_urn
+      }
+      onCommitted(result)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to import")
     } finally {

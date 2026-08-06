@@ -6,6 +6,7 @@ import type {
   GrnCommitResponse,
   GrnUnknownSkuResolutions,
   GrnValidationFindingsResponse,
+  UnknownSkuProposal,
 } from "@/lib/api/model"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { UploadStep } from "@/components/goods-allocation/grn/upload-steps/UploadStep"
@@ -38,6 +39,10 @@ export function GrnUploadWizard({ onClose, onImported }: GrnUploadWizardProps) {
   const [mapping, setMapping] = useState<Record<string, string | null>>({})
   const [findings, setFindings] = useState<GrnValidationFindingsResponse | null>(null)
   const [resolutions, setResolutions] = useState<GrnUnknownSkuResolutions>({})
+  // The agent's create/skip call per unknown SKU, raised from step 2 so step 3
+  // can pre-select it. Keyed by SKU, not row, so it survives the human changing
+  // the column mapping between the proposal and validation.
+  const [skuProposals, setSkuProposals] = useState<UnknownSkuProposal[]>([])
   const [commitResult, setCommitResult] = useState<GrnCommitResponse | null>(null)
 
   return (
@@ -73,17 +78,21 @@ export function GrnUploadWizard({ onClose, onImported }: GrnUploadWizardProps) {
             onMappingChange={setMapping}
             onBack={() => setStep(1)}
             onCancel={onClose}
+            onSkuProposals={setSkuProposals}
             onValidated={(result) => {
               setFindings(result)
-              // Off-PO, every unknown SKU starts at "Create new product" and the
-              // user can switch individual rows to "Skip" in step 3. PO-linked,
-              // there is no choice to make: a SKU with no product row has nothing
-              // to attach to, so it is skipped either way.
+              // Off-PO, each unknown SKU starts on whatever the agent recommended
+              // (falling back to "Create new product" when it had no opinion), and
+              // the user can switch individual rows in step 3. PO-linked, there is
+              // no choice to make: a SKU with no product row has nothing to attach
+              // to, so it is skipped either way and the agent is not consulted.
               setResolutions(
                 Object.fromEntries(
                   result.unknown_skus.map((u) => [
                     u.row,
-                    preview.po_guid ? ("skip" as const) : ("create" as const),
+                    preview.po_guid
+                      ? ("skip" as const)
+                      : (skuProposals.find((p) => p.sku === u.sku)?.action ?? ("create" as const)),
                   ])
                 )
               )
@@ -97,6 +106,7 @@ export function GrnUploadWizard({ onClose, onImported }: GrnUploadWizardProps) {
             findings={findings}
             resolutions={resolutions}
             poNumber={preview?.po_guid ? poNumber : null}
+            skuProposals={skuProposals}
             onResolutionsChange={setResolutions}
             onBack={() => setStep(2)}
             onCancel={onClose}

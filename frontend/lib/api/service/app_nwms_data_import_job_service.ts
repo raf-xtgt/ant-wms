@@ -7,6 +7,7 @@ import type {
   ColumnPreviewResponse,
   ValidationFindingsResponse,
   CommitResponse,
+  MappingProposalResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/data-import-jobs`;
@@ -44,6 +45,15 @@ export const dataImportJobService = {
     formData.append("file", file);
     formData.append("warehouse_guid", warehouseGuid);
     return apiFetchForm<ColumnPreviewResponse>(`${BASE}/upload`, formData, token);
+  },
+
+  // Asks the Data Engineer Agent to read the uploaded columns. Takes no body —
+  // the job already knows the file. Slow (an LLM round trip) and best-effort:
+  // the wizard still works manually if this fails.
+  proposeMapping(jobGuid: string) {
+    return apiFetch<MappingProposalResponse>(`${BASE}/${jobGuid}/propose-mapping`, {
+      method: "POST",
+    });
   },
 
   validateMapping(jobGuid: string, mapping: Record<string, string | null>) {

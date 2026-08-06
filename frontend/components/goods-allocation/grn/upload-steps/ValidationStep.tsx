@@ -1,10 +1,12 @@
 "use client"
 
-import { AlertTriangle, CheckCircle2, Info } from "lucide-react"
+import { useState } from "react"
+import { AlertTriangle, CheckCircle2, Info, Sparkles } from "lucide-react"
 import type {
   GrnUnknownSkuAction,
   GrnUnknownSkuResolutions,
   GrnValidationFindingsResponse,
+  UnknownSkuProposal,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -15,12 +17,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { AiFilledField } from "@/components/agents/AiFilledField"
+import { AiRationaleHint } from "@/components/agents/AiRationaleHint"
 
 interface ValidationStepProps {
   findings: GrnValidationFindingsResponse
   resolutions: GrnUnknownSkuResolutions
   /** Set when the upload named a PO — the per-row create/skip choice goes away. */
   poNumber: string | null
+  /**
+   * The agent's recommendation per unknown SKU, from step 2. Empty for a
+   * PO-linked upload, where this judgement is deliberately not the agent's.
+   */
+  skuProposals: UnknownSkuProposal[]
   onResolutionsChange: (next: GrnUnknownSkuResolutions) => void
   onBack: () => void
   onCancel: () => void
@@ -31,11 +40,21 @@ export function ValidationStep({
   findings,
   resolutions,
   poNumber,
+  skuProposals,
   onResolutionsChange,
   onBack,
   onCancel,
   onNext,
 }: ValidationStepProps) {
+  // Rows the human has touched. An agent suggestion stops being the agent's the
+  // moment someone overrides it, so the styling has to come straight off.
+  const [editedRows, setEditedRows] = useState<Set<number>>(new Set())
+  const proposalBySku = new Map(skuProposals.map((proposal) => [proposal.sku, proposal]))
+
+  const handleResolutionChange = (row: number, action: GrnUnknownSkuAction) => {
+    setEditedRows((previous) => new Set(previous).add(row))
+    onResolutionsChange({ ...resolutions, [row]: action })
+  }
   const unknownSkus = findings.unknown_skus
   // Unknown SKUs are reported separately from real errors, so the "ready" count
   // must not double-count them as problems.
@@ -71,35 +90,56 @@ export function ValidationStep({
                 </tr>
               </thead>
               <tbody>
-                {unknownSkus.map((unknown) => (
-                  <tr key={unknown.row} className="border-t border-border/60">
-                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{unknown.row}</td>
-                    <td className="px-3 py-2 font-medium">{unknown.sku}</td>
-                    {poNumber ? (
-                      <td className="px-3 py-2 text-muted-foreground">will be skipped</td>
-                    ) : (
-                      <td className="px-3 py-2">
-                        <Select
-                          value={resolutions[unknown.row] ?? "create"}
-                          onValueChange={(value) =>
-                            onResolutionsChange({
-                              ...resolutions,
-                              [unknown.row]: value as GrnUnknownSkuAction,
-                            })
-                          }
-                        >
-                          <SelectTrigger className="w-48">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="create">Create new product</SelectItem>
-                            <SelectItem value="skip">Skip this row</SelectItem>
-                          </SelectContent>
-                        </Select>
+                {unknownSkus.map((unknown) => {
+                  // PO-linked rows get no AI treatment at all: that path is
+                  // genuinely non-agentic and should look it.
+                  const proposal = poNumber ? undefined : proposalBySku.get(unknown.sku)
+                  const action = resolutions[unknown.row] ?? "create"
+                  const isAiChosen =
+                    proposal !== undefined &&
+                    !editedRows.has(unknown.row) &&
+                    proposal.action === action
+
+                  return (
+                    <tr key={unknown.row} className="border-t border-border/60">
+                      <td className="px-3 py-2 tabular-nums text-muted-foreground">{unknown.row}</td>
+                      <td className="px-3 py-2 font-medium">
+                        <span className="flex items-center gap-1.5">
+                          {unknown.sku}
+                          {proposal?.rationale && (
+                            <AiRationaleHint rationale={proposal.rationale}>
+                              <span className="inline-flex shrink-0 cursor-help text-violet-500">
+                                <Sparkles className="size-3.5" />
+                              </span>
+                            </AiRationaleHint>
+                          )}
+                        </span>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      {poNumber ? (
+                        <td className="px-3 py-2 text-muted-foreground">will be skipped</td>
+                      ) : (
+                        <td className="px-3 py-2">
+                          <AiFilledField active={isAiChosen}>
+                            <Select
+                              value={action}
+                              onValueChange={(value) =>
+                                handleResolutionChange(unknown.row, value as GrnUnknownSkuAction)
+                              }
+                            >
+                              <SelectTrigger className="w-48">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="create">Create new product</SelectItem>
+                                <SelectItem value="skip">Skip this row</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </AiFilledField>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

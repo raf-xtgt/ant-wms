@@ -1,3 +1,5 @@
+import type { DataHubPublishSummary } from "./app_nwms_data_import_job_model";
+
 export interface GrnImportJobResponse {
   guid: string;
   tenant_guid: string;
@@ -99,5 +101,64 @@ export interface GrnCommitResponse {
   /** Null when no PO was linked — no match ran, which is not the same as a match that found nothing. */
   match_summary: GrnMatchSummary | null;
   /** Best-effort catalog write; a `status: "failed"` here does not undo the receipt. */
-  datahub: Record<string, unknown> | null;
+  datahub: DataHubPublishSummary | null;
+}
+
+// ---------------------------------------------------------------------------
+// Data Engineer Agent — GRN mapping proposal
+// ---------------------------------------------------------------------------
+
+export interface GrnProposedColumnMapping {
+  raw_column: string;
+  canonical_field: string;
+  confidence: number;
+  rationale: string;
+}
+
+/** A column the agent could not place. It still gets a row in the wizard, mapped to null. */
+export interface GrnProposedUnmatchedColumn {
+  raw_column: string;
+  reason: string;
+}
+
+/**
+ * What the agent thinks should happen to one unknown SKU. Keyed by SKU rather
+ * than row because one SKU can appear on several rows; `rows` are the file rows
+ * carrying it, numbered the same way `/validate` numbers its `unknown_skus`.
+ */
+export interface UnknownSkuProposal {
+  sku: string;
+  action: GrnUnknownSkuAction;
+  rationale: string;
+  rows: number[];
+}
+
+export interface GrnAgentToolCall {
+  tool: string;
+  args: Record<string, unknown>;
+  result_preview: string;
+}
+
+export interface GrnMappingProposalResponse {
+  job_guid: string;
+  /** Already in the shape `/validate` accepts — seed the wizard straight from this. */
+  mapping: Record<string, string | null>;
+  mappings: GrnProposedColumnMapping[];
+  unmatched_columns: GrnProposedUnmatchedColumn[];
+  /** Always empty when `po_guid` is set — matching resolves those deterministically instead. */
+  unknown_sku_proposals: UnknownSkuProposal[];
+  /**
+   * The same recommendations pre-expanded into the `{row: action}` body `/commit`
+   * takes. JSON stringifies those int keys, and the wizard keys off SKU so a
+   * human re-mapping columns after this call can't desync it — prefer
+   * `unknown_sku_proposals`.
+   */
+  unknown_sku_resolutions: Record<string, GrnUnknownSkuAction>;
+  po_guid: string | null;
+  /** Non-null means the agent recognised this file's shape from an earlier upload. */
+  prior_mapping_note: string | null;
+  prior_raw_upload_urns: string[];
+  overall_confidence: number | null;
+  narrative: string;
+  tool_calls: GrnAgentToolCall[];
 }

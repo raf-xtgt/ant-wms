@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppShell } from "@/components/app-shell"
 import { AuthProvider } from "@/components/providers/auth-provider"
+import { DevtoolsInit } from "@/lib/devtools"
 import "./globals.css"
 
 const geistSans = Geist({
@@ -31,6 +32,7 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased`}
       >
+        <DevtoolsInit />
         <AuthProvider>
           <TooltipProvider delayDuration={200}>
             <AppShell>{children}</AppShell>
