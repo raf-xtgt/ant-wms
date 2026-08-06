@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app_nwms_product_model import Product
 from app.models.app_nwms_inventory_model import Inventory
+from app.models.app_nwms_order_model import Order
+from app.models.app_nwms_order_item_model import OrderItem
 from app.schemas.app_nwms_product_schema import ProductCreate, ProductUpdate
 
 
@@ -95,6 +97,43 @@ class ProductService:
         self._apply_aggregates(products, aggregates)
 
         return products, total
+
+    async def get_top_selling(self, tenant_guid: uuid.UUID) -> Product | None:
+        """Returns the single product with the highest all-time shipped volume.
+
+        Reads the same signal the Market Trend Analyst trusts — SUM(quantity_picked)
+        over shipped orders (PRD FR-3.6.3) — but deliberately unwindowed. "Top
+        seller" is a total, not a trend, so this skips the 30/60-day split
+        `MarketTrendAnalystService.query_velocity()` needs.
+
+        That also sidesteps a live-only trap worth knowing about if this ever
+        grows a window: `app_nwms_order.order_date` is TIMESTAMP WITHOUT TIME
+        ZONE, so a tz-aware comparand makes asyncpg raise against real Postgres
+        while SQLite (the test backend) lets it pass. No date comparison here
+        means no exposure — for now.
+
+        Returns None when the tenant has no shipped orders yet.
+        """
+        # Product has no relationship to OrderItem, so both joins are explicit.
+        query = (
+            select(Product)
+            .join(OrderItem, OrderItem.product_guid == Product.guid)
+            .join(Order, Order.guid == OrderItem.order_guid)
+            .where(
+                Order.tenant_guid == tenant_guid,
+                Product.tenant_guid == tenant_guid,
+                Order.status == "shipped",
+            )
+            .group_by(Product.guid)
+            .order_by(func.sum(OrderItem.quantity_picked).desc())
+            .limit(1)
+        )
+        result = await self.db.execute(query)
+        product = result.scalars().first()
+        if product is not None:
+            aggregates = await self._fetch_inventory_aggregates(tenant_guid, [product.guid])
+            self._apply_aggregates([product], aggregates)
+        return product
 
     async def create(self, payload: ProductCreate, tenant_guid: uuid.UUID) -> Product:
         product = Product(

@@ -1,3 +1,6 @@
+/** The Market Trend Analyst's tag vocabulary — the backend 422s on anything else. */
+export type DemandClassification = "stable-demand" | "trending-up" | "declining-demand";
+
 export interface ProductCreate {
   sku: string;
   name: string;

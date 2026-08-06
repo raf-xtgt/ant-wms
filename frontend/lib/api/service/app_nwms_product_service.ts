@@ -1,6 +1,7 @@
 import { API_MDA_PREFIX } from "@/lib/api/constants";
 import { apiFetch } from "@/lib/utils";
 import type {
+  DemandClassification,
   ProductCreate,
   ProductUpdate,
   ProductResponse,
@@ -9,14 +10,32 @@ import type {
 const BASE = `${API_MDA_PREFIX}/products`;
 
 export const productService = {
-  list(params?: { category?: string; search?: string; skip?: number; limit?: number }) {
+  list(params?: {
+    category?: string;
+    classification?: DemandClassification;
+    search?: string;
+    skip?: number;
+    limit?: number;
+  }) {
     const q = new URLSearchParams();
     if (params?.category) q.set("category", params.category);
+    if (params?.classification) q.set("classification", params.classification);
     if (params?.search) q.set("search", params.search);
     if (params?.skip !== undefined) q.set("skip", String(params.skip));
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();
     return apiFetch<ProductResponse[]>(`${BASE}${qs ? `?${qs}` : ""}`);
+  },
+
+  /**
+   * The SKU with the highest all-time shipped volume.
+   *
+   * Throws on a 404 when the tenant has nothing shipped yet — that's a real and
+   * expected state on a fresh install, so the caller catches it rather than this
+   * wrapper pretending it returned null.
+   */
+  getTopSelling() {
+    return apiFetch<ProductResponse>(`${BASE}/top-selling`);
   },
 
   get(guid: string) {

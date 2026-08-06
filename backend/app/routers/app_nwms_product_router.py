@@ -48,6 +48,24 @@ async def list_products(
     return products
 
 
+# Declared above /{product_guid} so the literal "top-selling" segment isn't
+# swallowed by the path parameter.
+@router.get("/top-selling", response_model=ProductResponse)
+async def get_top_selling_product(db: DbDep, tenant_guid: TenantDep):
+    """Returns the product with the highest all-time shipped volume.
+
+    Backs the audit-trail bar's default focus SKU, so it has something real to
+    point at without the caller having to guess one.
+    """
+    service = ProductService(db)
+    product = await service.get_top_selling(tenant_guid)
+    if product is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No shipped orders yet"
+        )
+    return product
+
+
 @router.get("/{product_guid}", response_model=ProductResponse)
 async def get_product(product_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     """Retrieves a single product by GUID."""

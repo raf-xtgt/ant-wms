@@ -33,3 +33,35 @@ export interface ShuffleTaskResponse {
   created_date: string;
   updated_date: string;
 }
+
+/**
+ * A task pre-joined with the display fields the reslot board needs.
+ *
+ * Both location codes are non-optional, unlike a putaway task's suggested /
+ * confirmed pair: a shuffle task's from/to are NOT NULL by the time the row
+ * exists, so these are inner joins that can't come back empty.
+ */
+export interface ShuffleTaskBoardItem extends ShuffleTaskResponse {
+  product_sku: string;
+  product_name: string;
+  from_location_code: string;
+  to_location_code: string;
+}
+
+export interface ShuffleStatusCounts {
+  total: number;
+  /** pending + in-progress — still actionable. */
+  open: number;
+  completed: number;
+  cancelled: number;
+}
+
+export interface ShuffleTaskBoardResponse {
+  items: ShuffleTaskBoardItem[];
+  total: number;
+  /**
+   * True facets: the `status` filter narrows `items` and `total`, but never
+   * these, so filtering to one status doesn't zero out the other three.
+   */
+  counts: ShuffleStatusCounts;
+}

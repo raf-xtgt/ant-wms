@@ -1,10 +1,5 @@
-import { BlankPage } from "@/components/blank-page"
+import { MarketTrendsTabs } from "@/components/market-trends/MarketTrendsTabs"
 
 export default function MarketTrendsPage() {
-  return (
-    <BlankPage
-      title="Market Trends"
-      description="Demand forecasting and market analytics will live here."
-    />
-  )
+  return <MarketTrendsTabs />
 }
