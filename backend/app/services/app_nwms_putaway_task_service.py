@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +18,32 @@ from app.schemas.app_nwms_putaway_task_schema import (
     PutawayTaskCreate,
     PutawayTaskUpdate,
 )
+
+
+# How many tasks one batch suggest-pending call will plan. Each one costs an LLM
+# round trip inside the request, so this caps how long the upload wizard's
+# success screen can be left waiting. See PRD FR-3.5.12.
+SUGGEST_PENDING_MAX_TASKS = 25
+
+
+@dataclass(frozen=True)
+class PendingSuggestion:
+    """One successful batch suggestion, detached from the ORM.
+
+    The batch loop rolls back on a per-task failure, and `Session.rollback()`
+    expires every mapped attribute on every instance the session is holding —
+    including tasks that already succeeded. Carrying the `PutawayTask` itself out
+    of the loop would mean the caller reads expired columns and trips
+    `MissingGreenlet`. A plain UUID plus the two unmapped transients the service
+    attaches survive that untouched.
+    """
+
+    task_guid: uuid.UUID
+    # LocationSuggestion from app.agents.putaway_planner — untyped here to keep
+    # the agent package out of this module's import graph.
+    suggestion: object | None
+    # PutawayPublishResult from app.services.datahub_putaway_publisher.
+    publish: object | None
 
 
 class PutawayTaskStateError(Exception):
@@ -519,3 +546,104 @@ class PutawayTaskService:
         task._suggestion = suggestion  # type: ignore[attr-defined]
 
         return task
+
+    async def suggest_pending_locations(
+        self,
+        tenant_guid: uuid.UUID,
+        limit: int = SUGGEST_PENDING_MAX_TASKS,
+    ) -> tuple[list["PendingSuggestion"], list[dict]]:
+        """Run the Putaway Planner Agent over every pending, unsuggested task.
+
+        Fired automatically after an inventory/GRN upload so the Data Engineer
+        Agent hands straight off to the Putaway Planner without a per-task click.
+
+        Deliberately sequential and blocking — no queue, no background task.
+        Every `suggest_location()` call makes one LLM call for its rationale, so
+        this is only viable at small scale; `limit` is the guard that keeps a
+        large upload from hanging the request past the tunnel's timeout. Tasks
+        past the cap stay pending + unsuggested and are still reachable one at a
+        time from the Assign Location modal. Converting this to a background
+        process is deferred — see PRD FR-3.5.12.
+
+        **Not atomic.** Each task commits on its own, so the tasks that already
+        succeeded stay committed even when a later one fails.
+
+        Returns (suggestions, failures) where each failure is
+        {"task_guid": str, "error": str}.
+        """
+        from app.services.datahub_putaway_publisher import DataHubPutawayPublisher
+
+        # Guids only, not whole rows: `suggest_location()` re-loads each task by
+        # guid anyway, and a mid-loop `rollback()` expires every instance the
+        # session is holding — so there is nothing to gain from carrying loaded
+        # rows across the loop.
+        #
+        # The `suggested_location_guid IS NULL` filter is load-bearing.
+        # `suggest_location()` only rejects on `status != "pending"`, so without
+        # it every already-suggested-but-unconfirmed task would be re-planned —
+        # a fresh LLM call each — on every subsequent upload.
+        #
+        # Oldest first, unlike list_tasks/get_board — this is a work queue, not a
+        # display list. `guid` breaks the tie because `created_date` is a
+        # server default: Postgres `now()` is transaction start time, so every
+        # task an import creates in one transaction shares a timestamp to the
+        # microsecond, and without the tiebreaker the cap would take an
+        # arbitrary subset.
+        guids_result = await self.db.execute(
+            select(PutawayTask.guid)
+            .where(
+                PutawayTask.tenant_guid == tenant_guid,
+                PutawayTask.status == "pending",
+                PutawayTask.suggested_location_guid.is_(None),
+            )
+            .order_by(PutawayTask.created_date.asc(), PutawayTask.guid.asc())
+            .limit(limit)
+        )
+        task_guids = list(guids_result.scalars().all())
+
+        # One publisher for the whole batch — its __init__ is lazy, so this
+        # amortizes the GMS client build across every task instead of rebuilding
+        # it per call.
+        publisher = DataHubPutawayPublisher()
+
+        suggestions: list[PendingSuggestion] = []
+        failed: list[dict] = []
+
+        for task_guid in task_guids:
+            try:
+                task = await self.suggest_location(task_guid, tenant_guid, publisher)
+            except Exception as exc:
+                # This endpoint fires automatically after every upload, so one
+                # bad task must never take down the wizard's success screen.
+                #
+                # Roll back unconditionally. The three reachable raise sites in
+                # suggest_location() all fire before any mutation, but a DBAPI
+                # error between the mutation and the commit leaves the session
+                # dirty AND the connection in a failed-transaction state — every
+                # later statement would then raise PendingRollbackError, turning
+                # one bad task into a failed batch. There's no reliable way to
+                # tell the two apart, and rolling back a clean read is harmless.
+                await self.db.rollback()
+                failed.append({"task_guid": str(task_guid), "error": str(exc)})
+                continue
+
+            if task is None:
+                # Deleted between the guid snapshot and now.
+                failed.append({"task_guid": str(task_guid), "error": "Putaway task not found"})
+                continue
+
+            # Snapshot now, while the task is still readable. A later iteration's
+            # rollback expires every mapped attribute on every instance in the
+            # session — including this one — and reading an expired column from a
+            # plain coroutine fires an implicit lazy load, which raises
+            # MissingGreenlet. The transients survive (they aren't mapped) and
+            # `task_guid` is a plain UUID, so this snapshot is immune.
+            suggestions.append(
+                PendingSuggestion(
+                    task_guid=task_guid,
+                    suggestion=getattr(task, "_suggestion", None),
+                    publish=getattr(task, "_datahub_publish", None),
+                )
+            )
+
+        return suggestions, failed

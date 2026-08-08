@@ -6,6 +6,7 @@ import type {
   PutawayTaskUpdate,
   PutawayTaskResponse,
   SuggestLocationResponse,
+  SuggestPendingLocationsResponse,
 } from "@/lib/api/model";
 
 const BASE = `${API_MDA_PREFIX}/putaway-tasks`;
@@ -67,6 +68,16 @@ export const putawayTaskService = {
   // while the task is still pending, since any other status is a 409.
   suggestLocation(taskGuid: string) {
     return apiFetch<SuggestLocationResponse>(`${BASE}/${taskGuid}/suggest-location`, {
+      method: "POST",
+    });
+  },
+
+  // Runs the same agent over every pending task that has no suggestion yet.
+  // Takes no body, and is blocking — one LLM call per task, sequentially — so
+  // the backend caps how many it will plan in a single call. Fired once from the
+  // upload wizards' success screen, not from the board.
+  suggestPending() {
+    return apiFetch<SuggestPendingLocationsResponse>(`${BASE}/suggest-pending`, {
       method: "POST",
     });
   },

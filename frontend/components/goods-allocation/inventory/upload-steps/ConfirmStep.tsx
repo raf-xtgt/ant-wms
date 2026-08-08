@@ -9,6 +9,7 @@ import type {
   CommitResponse,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { PutawayPlannerHandoff } from "@/components/agents/PutawayPlannerHandoff"
 
 interface ConfirmStepProps {
   preview: ColumnPreviewResponse
@@ -64,6 +65,10 @@ export function ConfirmStep({
             </p>
           </div>
         </div>
+
+        {/* Hands straight off to the Putaway Planner Agent for the tasks this
+            import just created. Never gates the Done button below. */}
+        <PutawayPlannerHandoff active />
 
         <div className="flex justify-end border-t border-border pt-4">
           <Button size="sm" onClick={onDone}>

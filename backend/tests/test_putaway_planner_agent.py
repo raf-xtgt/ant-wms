@@ -20,6 +20,7 @@ Three categories:
 
 import math
 import uuid
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
@@ -657,3 +658,263 @@ async def test_suggest_location_mirrors_to_grn_item(
     # Should match what's on the task
     await db_session.refresh(task)
     assert grn_item.target_location_guid == task.suggested_location_guid
+
+
+# ---------------------------------------------------------------------------
+# 4. Batch suggest-pending (PRD FR-3.5.12)
+# ---------------------------------------------------------------------------
+
+
+def _mock_agent(monkeypatch, demand_tag: str | None = None) -> FakePutawayPublisher:
+    """Keeps the LLM and DataHub out of a batch run, exactly as the single-task
+    integration tests above do. Returns the publisher double so a test can count
+    how many tasks actually reached the agent."""
+
+    async def fake_generate_rationale(**kwargs):
+        return "Batch-planned location."
+
+    import sys
+    sl_mod = sys.modules.get("app.agents.putaway_planner.suggest_location")
+    if sl_mod is None:
+        import importlib
+        sl_mod = importlib.import_module("app.agents.putaway_planner.suggest_location")
+    monkeypatch.setattr(sl_mod, "_generate_rationale", fake_generate_rationale)
+
+    fake_publisher = FakePutawayPublisher(demand_tag=demand_tag)
+    monkeypatch.setattr(
+        "app.services.datahub_putaway_publisher.DataHubPutawayPublisher",
+        lambda: fake_publisher,
+    )
+    return fake_publisher
+
+
+@pytest.mark.asyncio
+async def test_suggest_pending_only_picks_pending_unsuggested(
+    client: AsyncClient,
+    warehouse_with_layout,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Only 'pending' tasks with no suggestion yet are planned.
+
+    The `suggested_location_guid IS NULL` half of the filter is the load-bearing
+    one: single-task suggest only refuses on status, so without it every
+    already-suggested-but-unconfirmed task would be re-planned — and its rationale
+    overwritten by a fresh LLM call — on every later upload.
+    """
+    layout = warehouse_with_layout
+    tenant_guid = layout["tenant_guid"]
+
+    fresh_product = await _create_product(db_session, tenant_guid, sku="FRESH")
+    fresh = await _create_pending_task(
+        db_session, tenant_guid, layout["warehouse_guid"], fresh_product.guid
+    )
+
+    # Already suggested, still awaiting human confirmation — must be left alone.
+    suggested_product = await _create_product(db_session, tenant_guid, sku="ALREADY-SUGGESTED")
+    already = await _create_pending_task(
+        db_session, tenant_guid, layout["warehouse_guid"], suggested_product.guid
+    )
+    already.suggested_location_guid = layout["bin_b1"].guid
+    already.ai_allocation_rationale = "Chosen earlier."
+
+    # Past the pending checkpoint entirely.
+    stored_product = await _create_product(db_session, tenant_guid, sku="STORED")
+    stored = await _create_pending_task(
+        db_session, tenant_guid, layout["warehouse_guid"], stored_product.guid
+    )
+    stored.status = "stored"
+    await db_session.commit()
+
+    fresh_guid = fresh.guid
+    bin_a1_guid, bin_b1_guid = layout["bin_a1"].guid, layout["bin_b1"].guid
+
+    fake_publisher = _mock_agent(monkeypatch)
+
+    response = await client.post(
+        "/api/nwms/putaway-tasks/suggest-pending",
+        headers=layout["headers"],
+    )
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["processed"] == 1
+    assert len(data["suggested"]) == 1
+    assert data["failed"] == []
+    assert data["suggested"][0]["guid"] == str(fresh_guid)
+    assert data["suggested"][0]["suggested_location_code"] == "A-01-01-01"
+
+    # Only the one task ever reached the agent.
+    assert len(fake_publisher.publish_calls) == 1
+
+    await db_session.refresh(fresh)
+    assert fresh.suggested_location_guid == bin_a1_guid
+    assert fresh.status == "pending"  # Must NOT change status
+
+    # The already-suggested task is untouched — no re-plan, no overwrite.
+    await db_session.refresh(already)
+    assert already.suggested_location_guid == bin_b1_guid
+    assert already.ai_allocation_rationale == "Chosen earlier."
+
+    await db_session.refresh(stored)
+    assert stored.suggested_location_guid is None
+
+
+@pytest.mark.asyncio
+async def test_suggest_pending_isolates_a_failing_task(
+    client: AsyncClient,
+    warehouse_with_layout,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """One task that can't be planned is reported, not raised.
+
+    The batch fires automatically after every upload, so a single bad task must
+    never take down the wizard's success screen. The failure here comes through a
+    real code path — a warehouse with no active storage locations — rather than a
+    stubbed exception.
+
+    The failing task sits *between* two good ones deliberately, so this covers
+    both hazards at once: the loop must carry on past the rollback, and the first
+    task's already-collected result must still be renderable afterwards. An
+    implementation that carried ORM tasks out of the loop would raise
+    MissingGreenlet on that first result, since rollback expires the identity map.
+    """
+    layout = warehouse_with_layout
+    tenant_guid = layout["tenant_guid"]
+
+    # A second warehouse with no floor, no nodes, no locations — nothing to
+    # suggest from.
+    empty_wh = await client.post(
+        "/api/nwms/warehouses",
+        json={"name": "Empty WH"},
+        headers=layout["headers"],
+    )
+    assert empty_wh.status_code == 201
+    empty_wh_guid = uuid.UUID(empty_wh.json()["guid"])
+
+    product = await _create_product(db_session, tenant_guid, sku="ISOLATION-SKU")
+
+    good_first = await _create_pending_task(
+        db_session, tenant_guid, layout["warehouse_guid"], product.guid
+    )
+    doomed = await _create_pending_task(
+        db_session, tenant_guid, empty_wh_guid, product.guid
+    )
+    good_last = await _create_pending_task(
+        db_session, tenant_guid, layout["warehouse_guid"], product.guid
+    )
+
+    # created_date is a server default, identical for every row committed in one
+    # transaction, which would leave the batch's guid tiebreaker to decide the
+    # order. Pin it so the failure really does land in the middle.
+    good_first.created_date = datetime(2020, 1, 1)
+    doomed.created_date = datetime(2020, 1, 2)
+    good_last.created_date = datetime(2020, 1, 3)
+    await db_session.commit()
+
+    # Capture before the request: the in-loop rollback expires every instance in
+    # this shared session, so a bare `layout["bin_a1"].guid` afterwards would
+    # fire an implicit lazy load and raise MissingGreenlet.
+    good_first_guid, doomed_guid, good_last_guid = good_first.guid, doomed.guid, good_last.guid
+    bin_a1_guid = layout["bin_a1"].guid
+
+    _mock_agent(monkeypatch)
+
+    response = await client.post(
+        "/api/nwms/putaway-tasks/suggest-pending",
+        headers=layout["headers"],
+    )
+    # The batch itself still succeeds.
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["processed"] == 3
+    assert [r["guid"] for r in data["suggested"]] == [
+        str(good_first_guid),
+        str(good_last_guid),
+    ]
+    assert len(data["failed"]) == 1
+    assert data["failed"][0]["task_guid"] == str(doomed_guid)
+    assert "storage locations" in data["failed"][0]["error"]
+
+    # Both successes are durably committed — the failing task's rollback took
+    # neither of them with it — and the failure itself is untouched.
+    for task, expected in (
+        (good_first, bin_a1_guid),
+        (good_last, bin_a1_guid),
+        (doomed, None),
+    ):
+        await db_session.refresh(task)
+        assert task.suggested_location_guid == expected
+        assert task.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_suggest_pending_with_nothing_pending_is_a_no_op(
+    client: AsyncClient,
+    warehouse_with_layout,
+    monkeypatch,
+):
+    """Nothing pending means no agent run at all — the wizard shows no summary."""
+    layout = warehouse_with_layout
+    fake_publisher = _mock_agent(monkeypatch)
+
+    response = await client.post(
+        "/api/nwms/putaway-tasks/suggest-pending",
+        headers=layout["headers"],
+    )
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["processed"] == 0
+    assert data["suggested"] == []
+    assert data["failed"] == []
+    assert fake_publisher.publish_calls == []
+
+
+@pytest.mark.asyncio
+async def test_suggest_pending_is_tenant_scoped(
+    client: AsyncClient,
+    warehouse_with_layout,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Another tenant's pending task is never planned by this tenant's batch."""
+    layout = warehouse_with_layout
+
+    # A second tenant, with its own pending task in its own warehouse.
+    other = await client.post("/auth/setup-test-tenant")
+    assert other.status_code == 201
+    other_payload = other.json()
+    other_headers = {"Authorization": f"Bearer {other_payload['access_token']}"}
+    other_tenant_guid = uuid.UUID(other_payload["tenant"]["guid"])
+
+    other_wh = await client.post(
+        "/api/nwms/warehouses",
+        json={"name": "Other Tenant WH"},
+        headers=other_headers,
+    )
+    assert other_wh.status_code == 201
+
+    other_product = await _create_product(db_session, other_tenant_guid, sku="OTHER-TENANT-SKU")
+    other_task = await _create_pending_task(
+        db_session,
+        other_tenant_guid,
+        uuid.UUID(other_wh.json()["guid"]),
+        other_product.guid,
+    )
+    await db_session.commit()
+
+    _mock_agent(monkeypatch)
+
+    response = await client.post(
+        "/api/nwms/putaway-tasks/suggest-pending",
+        headers=layout["headers"],
+    )
+    assert response.status_code == 200
+    # This tenant has nothing pending; the other tenant's task is invisible to it.
+    assert response.json()["processed"] == 0
+
+    await db_session.refresh(other_task)
+    assert other_task.suggested_location_guid is None

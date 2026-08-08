@@ -95,3 +95,20 @@ export interface SuggestLocationResponse {
   consolidation: boolean;
   candidates_evaluated: number;
 }
+
+/**
+ * The batch run of the same agent over every pending, unsuggested task —
+ * auto-fired by the upload wizards right after commit.
+ */
+export interface SuggestPendingLocationsResponse {
+  /**
+   * Tasks this call actually attempted. Capped server-side, so it is not
+   * necessarily the tenant's whole pending backlog — anything past the cap stays
+   * pending and can still be planned one at a time from the Putaway board.
+   */
+  processed: number;
+  suggested: SuggestLocationResponse[];
+  /** Tasks the agent couldn't plan. Never a request failure — one bad task
+   * doesn't abort the batch. */
+  failed: { task_guid: string; error: string }[];
+}

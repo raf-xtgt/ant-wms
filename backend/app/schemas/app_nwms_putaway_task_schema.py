@@ -111,3 +111,17 @@ class SuggestLocationResponse(BaseModel):
     consolidation: bool = False
     candidates_evaluated: int = 0
     datahub: DataHubPutawayPublishSummary | None = None
+
+
+class SuggestPendingLocationsResponse(BaseModel):
+    """Result of running the Putaway Planner Agent over every pending, unsuggested task.
+
+    `processed` counts the tasks this call actually attempted — bounded by the
+    server-side cap, not the tenant's total pending backlog. A task that raised
+    lands in `failed` rather than failing the whole request, so this response is
+    always a 200.
+    """
+
+    processed: int
+    suggested: list[SuggestLocationResponse]
+    failed: list[dict]  # [{"task_guid": ..., "error": ...}]

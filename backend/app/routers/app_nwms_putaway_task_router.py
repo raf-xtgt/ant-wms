@@ -11,10 +11,55 @@ from app.schemas.app_nwms_putaway_task_schema import (
     PutawayTaskUpdate,
     PutawayTaskResponse,
     SuggestLocationResponse,
+    SuggestPendingLocationsResponse,
 )
-from app.services.app_nwms_putaway_task_service import PutawayTaskService, PutawayTaskStateError
+from app.services.app_nwms_putaway_task_service import (
+    PendingSuggestion,
+    PutawayTaskService,
+    PutawayTaskStateError,
+)
 
 router = APIRouter(prefix="/putaway-tasks", tags=["putaway-tasks"])
+
+
+def _build_suggest_response(pending: PendingSuggestion) -> SuggestLocationResponse:
+    """Assembles one agent suggestion into its response body.
+
+    Shared by the single-task and batch suggest endpoints. It reads only the
+    detached snapshot — a plain UUID plus the two unmapped transients the service
+    attaches — never the ORM row. That is what makes it safe for the batch
+    endpoint, where a later task's failure rolls back and expires every mapped
+    attribute on every instance in the session, including the tasks that already
+    succeeded; touching one from a plain coroutine would fire an implicit lazy
+    load and raise `MissingGreenlet`.
+
+    The agent's own output already carries the location code, resolved by the
+    candidate query it scored, so no lookup is needed here.
+    """
+    publish = pending.publish
+    datahub_summary = None
+    if publish is not None:
+        datahub_summary = DataHubPutawayPublishSummary(
+            status=publish.status,
+            document_urn=publish.document_urn,
+            error=publish.error,
+        )
+
+    suggestion = pending.suggestion
+
+    return SuggestLocationResponse(
+        guid=pending.task_guid,
+        suggested_location_guid=suggestion.location_guid,
+        suggested_location_code=suggestion.location_code,
+        # Persisted as 0–100, so mirror the service's own conversion.
+        ai_confidence=round(suggestion.confidence * 100, 2),
+        ai_allocation_rationale=suggestion.rationale,
+        pick_path_cost=suggestion.pick_path_cost,
+        demand_tag=suggestion.demand_tag,
+        consolidation=suggestion.consolidation,
+        candidates_evaluated=suggestion.candidates_evaluated,
+        datahub=datahub_summary,
+    )
 
 
 @router.post("", response_model=PutawayTaskResponse, status_code=status.HTTP_201_CREATED)
@@ -72,6 +117,32 @@ async def get_putaway_board(
     )
 
 
+# Declared above /{task_guid} so the literal "suggest-pending" segment isn't
+# swallowed by the path parameter.
+@router.post("/suggest-pending", response_model=SuggestPendingLocationsResponse)
+async def suggest_pending_putaway_locations(db: DbDep, tenant_guid: TenantDep):
+    """Run the Putaway Planner Agent over every pending, unsuggested task.
+
+    Auto-fired by the inventory and GRN upload wizards right after commit, so
+    the Data Engineer Agent hands off to the Putaway Planner without a per-task
+    click. Blocking and capped — see the service method and PRD FR-3.5.12.
+
+    Always 200: a task that fails is reported in `failed`, not raised, so one bad
+    row can't take down the wizard's success screen. Not atomic either — each
+    task commits on its own, so the successes stand even alongside a failure.
+    """
+    service = PutawayTaskService(db)
+    suggestions, failed = await service.suggest_pending_locations(tenant_guid)
+
+    suggested = [_build_suggest_response(pending) for pending in suggestions]
+
+    return SuggestPendingLocationsResponse(
+        processed=len(suggested) + len(failed),
+        suggested=suggested,
+        failed=failed,
+    )
+
+
 @router.get("/{task_guid}", response_model=PutawayTaskResponse)
 async def get_putaway_task(task_guid: uuid.UUID, db: DbDep, tenant_guid: TenantDep):
     """Retrieves a single putaway task by GUID."""
@@ -121,44 +192,12 @@ async def suggest_putaway_location(
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Putaway task not found")
 
-    # Read the publish result from the transient attribute set by the service.
-    publish = getattr(task, "_datahub_publish", None)
-    datahub_summary = None
-    if publish is not None:
-        datahub_summary = DataHubPutawayPublishSummary(
-            status=publish.status,
-            document_urn=publish.document_urn,
-            error=publish.error,
+    return _build_suggest_response(
+        PendingSuggestion(
+            task_guid=task_guid,
+            suggestion=getattr(task, "_suggestion", None),
+            publish=getattr(task, "_datahub_publish", None),
         )
-
-    # Resolve the suggested location code for the response.
-    location_code = None
-    if task.suggested_location_guid:
-        from app.models.app_nwms_wh_layout_node_location_model import WhLayoutNodeLocation
-        from sqlalchemy import select
-
-        loc_result = await db.execute(
-            select(WhLayoutNodeLocation.location_code).where(
-                WhLayoutNodeLocation.guid == task.suggested_location_guid
-            )
-        )
-        location_code = loc_result.scalar_one_or_none()
-
-    # The fields that only exist on the agent's output, not on the PutawayTask
-    # row itself — see the transient `_suggestion` attribute the service attaches.
-    suggestion = getattr(task, "_suggestion", None)
-
-    return SuggestLocationResponse(
-        guid=task.guid,
-        suggested_location_guid=task.suggested_location_guid,
-        suggested_location_code=location_code,
-        ai_confidence=float(task.ai_confidence) if task.ai_confidence is not None else 0.0,
-        ai_allocation_rationale=task.ai_allocation_rationale or "",
-        pick_path_cost=suggestion.pick_path_cost if suggestion else 0.0,
-        demand_tag=suggestion.demand_tag if suggestion else None,
-        consolidation=suggestion.consolidation if suggestion else False,
-        candidates_evaluated=suggestion.candidates_evaluated if suggestion else 0,
-        datahub=datahub_summary,
     )
 
 

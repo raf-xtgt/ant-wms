@@ -10,6 +10,7 @@ import type {
   GrnValidationFindingsResponse,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { PutawayPlannerHandoff } from "@/components/agents/PutawayPlannerHandoff"
 
 interface ConfirmStepProps {
   preview: GrnColumnPreviewResponse
@@ -97,6 +98,10 @@ export function ConfirmStep({
             )}
           </div>
         </div>
+
+        {/* Hands straight off to the Putaway Planner Agent for the tasks this
+            GRN just created. Never gates the Done button below. */}
+        <PutawayPlannerHandoff active />
 
         <div className="flex justify-end border-t border-border pt-4">
           <Button size="sm" onClick={onDone}>
