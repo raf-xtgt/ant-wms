@@ -20,13 +20,10 @@ const STATUS_BADGE: Record<string, { label: string; variant: "outline" | "second
 }
 
 function resolveLocationCode(task: PutawayTaskBoardItem): string {
-  const code =
-    task.status === "pending"
-      ? null
-      : task.status === "allocated"
-        ? task.suggested_location_code
-        : (task.confirmed_location_code ?? task.suggested_location_code)
-  return code ?? "— Unassigned"
+  // The proposal has its own column now (AI Suggested Location), so this one
+  // stays strictly "where the stock actually is" — unset until a human
+  // confirms placement, not the moment the agent proposes one.
+  return task.confirmed_location_code ?? "— Unassigned"
 }
 
 export function PutawayTable({
@@ -43,6 +40,12 @@ export function PutawayTable({
           <th className="px-6 py-2.5 text-right">Qty</th>
           <th className="px-6 py-2.5">Source</th>
           <th className="px-6 py-2.5">Status</th>
+          <th className="px-6 py-2.5">
+            <span className="inline-flex items-center gap-1">
+              <Sparkles className="size-3 shrink-0 text-violet-500" />
+              AI Suggested Location
+            </span>
+          </th>
           <th className="px-6 py-2.5">Location</th>
           <th className="px-6 py-2.5 text-right">Actions</th>
         </tr>
@@ -73,6 +76,9 @@ export function PutawayTable({
               <td className="px-6 py-2.5 text-muted-foreground">{task.source_label ?? "—"}</td>
               <td className="px-6 py-2.5">
                 <Badge variant={badge.variant}>{badge.label}</Badge>
+              </td>
+              <td className="px-6 py-2.5 text-muted-foreground">
+                {task.suggested_location_code ?? "—"}
               </td>
               <td className="px-6 py-2.5 text-muted-foreground">{locationCode}</td>
               <td className="px-6 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
