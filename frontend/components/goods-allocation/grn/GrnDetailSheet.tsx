@@ -175,15 +175,6 @@ export function GrnDetailSheet({
                   </Select>
                 )}
               </div>
-              <div className="space-y-1.5">
-                <Label>Linked Purchase Order</Label>
-                <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
-                  {linkedPoNumber ?? (
-                    <span className="text-muted-foreground">— off-PO receipt</span>
-                  )}{" "}
-                  <span className="text-xs text-muted-foreground">(read-only)</span>
-                </p>
-              </div>
             </div>
 
             <p className="flex items-start gap-1.5 rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">

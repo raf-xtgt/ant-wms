@@ -20,12 +20,7 @@ import { GrnUploadWizard } from "@/components/goods-allocation/grn/GrnUploadWiza
 
 const PAGE_SIZE = 25
 
-interface GrnTabProps {
-  /** Lets the LINKED PO column hand a guid back up to the tab bar (§4.2). */
-  onOpenPurchaseOrder?: (poGuid: string) => void
-}
-
-export function GrnTab({ onOpenPurchaseOrder }: GrnTabProps = {}) {
+export function GrnTab() {
   const [grns, setGrns] = useState<GrnResponse[]>([])
   const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
   // Resolves po_guid → po_number for the list column and feeds the New GRN
@@ -184,11 +179,9 @@ export function GrnTab({ onOpenPurchaseOrder }: GrnTabProps = {}) {
             <GrnTable
               grns={grns}
               warehouses={warehouses}
-              purchaseOrders={purchaseOrders}
               onView={setOpenGrn}
               onEdit={setOpenGrn}
               onDelete={setDeletingGrn}
-              onOpenPurchaseOrder={onOpenPurchaseOrder}
             />
             {(page > 0 || hasNextPage) && (
               <div className="mt-auto flex items-center justify-between border-t border-border px-6 py-2 text-xs text-muted-foreground">

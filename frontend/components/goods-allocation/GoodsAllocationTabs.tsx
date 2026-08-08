@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useState } from "react"
 import { cn } from "@/lib/utils"
 import { InventoryTab } from "@/components/goods-allocation/inventory/InventoryTab"
 import { PurchaseOrderTab } from "@/components/goods-allocation/purchase-order/PurchaseOrderTab"
@@ -21,16 +21,6 @@ const TABS: { id: GoodsAllocationTab; label: string }[] = [
 
 export function GoodsAllocationTabs() {
   const [activeTab, setActiveTab] = useState<GoodsAllocationTab>("inventory")
-  // The GRN tab's LINKED PO column hands a guid up here; the PO tab picks it up
-  // and opens that PO's detail panel once it mounts.
-  const [focusPoGuid, setFocusPoGuid] = useState<string | null>(null)
-
-  const handleOpenPurchaseOrder = useCallback((poGuid: string) => {
-    setFocusPoGuid(poGuid)
-    setActiveTab("purchase-order")
-  }, [])
-
-  const handleFocusHandled = useCallback(() => setFocusPoGuid(null), [])
 
   return (
     <>
@@ -59,10 +49,8 @@ export function GoodsAllocationTabs() {
 
       <div className="flex flex-1 flex-col overflow-hidden">
         {activeTab === "inventory" && <InventoryTab />}
-        {activeTab === "purchase-order" && (
-          <PurchaseOrderTab focusPoGuid={focusPoGuid} onFocusHandled={handleFocusHandled} />
-        )}
-        {activeTab === "grn" && <GrnTab onOpenPurchaseOrder={handleOpenPurchaseOrder} />}
+        {activeTab === "purchase-order" && <PurchaseOrderTab />}
+        {activeTab === "grn" && <GrnTab />}
         {activeTab === "putaway" && <PutawayTab />}
       </div>
     </>

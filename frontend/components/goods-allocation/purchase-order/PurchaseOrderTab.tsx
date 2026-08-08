@@ -18,15 +18,9 @@ import { NewPurchaseOrderDrawer } from "@/components/goods-allocation/purchase-o
 import { PurchaseOrderDetailSheet } from "@/components/goods-allocation/purchase-order/PurchaseOrderDetailSheet"
 import { DeletePurchaseOrderDialog } from "@/components/goods-allocation/purchase-order/DeletePurchaseOrderDialog"
 
-interface PurchaseOrderTabProps {
-  /** Set when another tab deep-linked into a specific PO (the GRN tab's LINKED PO column). */
-  focusPoGuid?: string | null
-  onFocusHandled?: () => void
-}
-
 const PAGE_SIZE = 25
 
-export function PurchaseOrderTab({ focusPoGuid, onFocusHandled }: PurchaseOrderTabProps = {}) {
+export function PurchaseOrderTab() {
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderResponse[]>([])
   const [suppliers, setSuppliers] = useState<EntityHdrResponse[]>([])
   const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
@@ -54,16 +48,6 @@ export function PurchaseOrderTab({ focusPoGuid, onFocusHandled }: PurchaseOrderT
       .then(setSuppliers)
       .catch((err) => console.error(err))
   }, [])
-
-  // A PO number clicked on the GRN tab opens straight into its detail panel.
-  useEffect(() => {
-    if (!focusPoGuid) return
-    purchaseOrderService
-      .get(focusPoGuid)
-      .then(setOpenPo)
-      .catch((err) => console.error(err))
-      .finally(() => onFocusHandled?.())
-  }, [focusPoGuid, onFocusHandled])
 
   const fetchPurchaseOrders = useCallback(
     async (
