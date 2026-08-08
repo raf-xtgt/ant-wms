@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from dataclasses import dataclass
 
@@ -22,8 +23,17 @@ from app.schemas.app_nwms_putaway_task_schema import (
 
 # How many tasks one batch suggest-pending call will plan. Each one costs an LLM
 # round trip inside the request, so this caps how long the upload wizard's
-# success screen can be left waiting. See PRD FR-3.5.12.
-SUGGEST_PENDING_MAX_TASKS = 25
+# success screen can be left waiting. See PRD FR-3.5.12. Lowered from 25 to 11
+# after a real run tripped Vertex AI's per-minute quota (429 RESOURCE_EXHAUSTED)
+# — a burst this size was already more than the project's default quota allows,
+# on top of whatever the Data Engineer Agent's own call just used.
+SUGGEST_PENDING_MAX_TASKS = 11
+
+# Gap between each task's LLM rationale call, so a batch reads as a slow trickle
+# against Vertex AI's per-minute quota rather than a single burst. Spent only
+# between tasks — never before the first or after the last — so a small batch
+# pays nothing extra.
+SUGGEST_PENDING_TASK_DELAY_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -565,6 +575,15 @@ class PutawayTaskService:
         time from the Assign Location modal. Converting this to a background
         process is deferred — see PRD FR-3.5.12.
 
+        A `SUGGEST_PENDING_TASK_DELAY_SECONDS` gap is spent between tasks (not
+        before the first or after the last) so the batch's LLM calls trickle
+        against Vertex AI's per-minute quota instead of bursting it — a burst is
+        what tripped a real 429 RESOURCE_EXHAUSTED here, on top of whatever
+        quota the Data Engineer Agent's own call had just used. A 429 (or any
+        other rationale failure) isn't a batch failure either way:
+        `suggest_location()` falls back to a deterministic rationale string per
+        task, so the suggestion itself still lands — only the prose degrades.
+
         **Not atomic.** Each task commits on its own, so the tasks that already
         succeeded stay committed even when a later one fails.
 
@@ -609,7 +628,9 @@ class PutawayTaskService:
         suggestions: list[PendingSuggestion] = []
         failed: list[dict] = []
 
-        for task_guid in task_guids:
+        for i, task_guid in enumerate(task_guids):
+            if i > 0:
+                await asyncio.sleep(SUGGEST_PENDING_TASK_DELAY_SECONDS)
             try:
                 task = await self.suggest_location(task_guid, tenant_guid, publisher)
             except Exception as exc:

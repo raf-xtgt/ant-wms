@@ -47,6 +47,14 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { whLayoutNodeService } from "@/lib/api/service/app_nwms_wh_layout_node_service"
 import type { WhLayoutNodeSync } from "@/lib/api/model"
 
@@ -235,16 +243,32 @@ function buildPreset(preset: FlowPreset): FloorEntity[] {
 
   if (preset === "i-shaped") {
     return [
-      // Receiving along the top wall, Shipping along the bottom wall
-      entity("zone", "receiving", 23, 2, { name: "Receiving" }),
-      entity("zone", "shipping", 23, 30, { name: "Shipping" }),
-      // Storage racks straight through the center
-      entity("storage", "rack", 8, 15, { name: "Rack A1", row: "A", aisle: "01" }),
-      entity("storage", "rack", 8, 20, { name: "Rack A2", row: "A", aisle: "02" }),
-      entity("storage", "rack", 26, 15, { name: "Rack B1", row: "B", aisle: "01" }),
-      entity("storage", "rack", 26, 20, { name: "Rack B2", row: "B", aisle: "02" }),
-      entity("storage", "rack", 44, 15, { name: "Rack C1", row: "C", aisle: "01" }),
-      entity("storage", "rack", 44, 20, { name: "Rack C2", row: "C", aisle: "02" }),
+      // Receiving along the top wall, Shipping along the bottom wall — goods
+      // travel straight through the center aisle from one to the other.
+      entity("zone", "receiving", 23, 1, { name: "Receiving" }),
+      entity("zone", "shipping", 23, 31, { name: "Shipping" }),
+      // Packing stations sit right before the shipping wall.
+      entity("zone", "packing-station", 26, 24, { name: "Packing Stations" }),
+
+      // Rack columns flanking the center aisle, three deep on each side.
+      entity("storage", "rack", 8, 10, { name: "Rack A1", row: "A", aisle: "01" }),
+      entity("storage", "rack", 8, 15, { name: "Rack A2", row: "A", aisle: "02" }),
+      entity("storage", "rack", 8, 20, { name: "Rack B1", row: "B", aisle: "01" }),
+      entity("storage", "rack", 44, 10, { name: "Rack C1", row: "C", aisle: "01" }),
+      entity("storage", "rack", 44, 15, { name: "Rack C2", row: "C", aisle: "02" }),
+      entity("storage", "rack", 44, 20, { name: "Rack B2", row: "B", aisle: "02" }),
+
+      // Center aisle: pallets — shelves — shelves — pallets, top to bottom.
+      entity("storage", "pallet", 21, 10, { name: "Pallet 1", row: "P", aisle: "01" }),
+      entity("storage", "pallet", 25, 10, { name: "Pallet 2", row: "P", aisle: "02" }),
+      entity("storage", "pallet", 29, 10, { name: "Pallet 3", row: "P", aisle: "03" }),
+      entity("storage", "shelf", 20, 14, { name: "Shelf 1", row: "S", aisle: "01" }),
+      entity("storage", "shelf", 30, 14, { name: "Shelf 2", row: "S", aisle: "02" }),
+      entity("storage", "shelf", 20, 17, { name: "Shelf 3", row: "S", aisle: "03" }),
+      entity("storage", "shelf", 30, 17, { name: "Shelf 4", row: "S", aisle: "04" }),
+      entity("storage", "pallet", 21, 20, { name: "Pallet 4", row: "P", aisle: "04" }),
+      entity("storage", "pallet", 25, 20, { name: "Pallet 5", row: "P", aisle: "05" }),
+      entity("storage", "pallet", 29, 20, { name: "Pallet 6", row: "P", aisle: "06" }),
     ]
   }
 
@@ -401,6 +425,10 @@ export default function WarehouseLayoutEditor({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isSaved, setIsSaved] = useState(false)
   const [preset, setPreset] = useState<FlowPreset>("empty")
+  // Set while a template is picked from the dropdown but not yet confirmed —
+  // applying one replaces every entity currently on the floor, which during
+  // repeat testing is easy to trigger by accident while just browsing options.
+  const [pendingPreset, setPendingPreset] = useState<FlowPreset | null>(null)
   const [loading, setLoading] = useState(false)
   const [assetLibraryOpen, setAssetLibraryOpen] = useState(true)
   const [inspectorOpen, setInspectorOpen] = useState(true)
@@ -590,6 +618,26 @@ export default function WarehouseLayoutEditor({
     setIsSaved(false)
   }, [])
 
+  // Entry point from the dropdown. Applying a template overwrites every entity
+  // on the floor, so anything already there — saved or not — goes through a
+  // confirmation first instead of vanishing the moment the dropdown changes.
+  const requestPreset = useCallback(
+    (p: FlowPreset) => {
+      if (p === preset) return
+      if (entities.length === 0) {
+        applyPreset(p)
+        return
+      }
+      setPendingPreset(p)
+    },
+    [preset, entities.length, applyPreset],
+  )
+
+  const confirmPendingPreset = useCallback(() => {
+    if (pendingPreset) applyPreset(pendingPreset)
+    setPendingPreset(null)
+  }, [pendingPreset, applyPreset])
+
   /* ----- save: generate location codes and sync with backend ----- */
   const handleSave = useCallback(async () => {
     if (!floorGuid || !warehouseGuid) return
@@ -713,7 +761,7 @@ export default function WarehouseLayoutEditor({
         </div>
 
         <div className="ml-auto flex items-center gap-2">
-          <Select value={preset} onValueChange={(v) => applyPreset(v as FlowPreset)}>
+          <Select value={preset} onValueChange={(v) => requestPreset(v as FlowPreset)}>
             <SelectTrigger className="h-9 w-[220px]" aria-label="Layout template preset">
               <SelectValue placeholder="Select template" />
             </SelectTrigger>
@@ -916,6 +964,29 @@ export default function WarehouseLayoutEditor({
           </div>
         </aside>
       </div>
+
+      <Dialog open={pendingPreset !== null} onOpenChange={(next) => !next && setPendingPreset(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Replace the current layout?</DialogTitle>
+            <DialogDescription>
+              {pendingPreset &&
+                `Applying "${FLOW_LABELS[pendingPreset]}" replaces all ${entities.length} item${entities.length === 1 ? "" : "s"} on the floor right now. `}
+              {isSaved
+                ? "Nothing is lost from what's already saved until you hit Save Layout again — but anything you've moved or added since then goes away."
+                : "These changes aren't saved yet, so they can't be recovered after this."}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setPendingPreset(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" onClick={confirmPendingPreset}>
+              Replace Layout
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
