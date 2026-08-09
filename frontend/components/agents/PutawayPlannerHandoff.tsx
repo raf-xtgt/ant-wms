@@ -30,15 +30,25 @@ export function PutawayPlannerHandoff({ active }: PutawayPlannerHandoffProps) {
   const [planning, setPlanning] = useState(false)
   const [result, setResult] = useState<SuggestPendingLocationsResponse | null>(null)
   const hasRunRef = useRef(false)
+  // Tracks real mount state, not a single effect run's — a per-run `cancelled`
+  // closure gets poisoned by React StrictMode's synthetic double-invoke cleanup
+  // in dev, permanently stranding the indicator on "thinking" even though the
+  // one real request in flight (guarded by hasRunRef) succeeded.
+  const mountedRef = useRef(true)
   // Never let the indicator flash past too fast to read.
   const thinking = useMinDuration(planning)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!active || hasRunRef.current) return
     hasRunRef.current = true
 
-    // Covers the user hitting Done — and unmounting the wizard — mid-request.
-    let cancelled = false
     setPlanning(true)
     putawayTaskService
       .suggestPending()
@@ -46,18 +56,14 @@ export function PutawayPlannerHandoff({ active }: PutawayPlannerHandoffProps) {
         if (res.failed.length > 0) {
           console.error("Putaway Planner could not plan every task", res.failed)
         }
-        if (!cancelled) setResult(res)
+        if (mountedRef.current) setResult(res)
       })
       .catch((err: unknown) => {
         console.error("Putaway Planner batch run failed", err)
       })
       .finally(() => {
-        if (!cancelled) setPlanning(false)
+        if (mountedRef.current) setPlanning(false)
       })
-
-    return () => {
-      cancelled = true
-    }
   }, [active])
 
   if (thinking) {

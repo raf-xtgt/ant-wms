@@ -1081,9 +1081,16 @@ class AgentSpec:
     description: str
     owner: CorpUserUrn
     domain: DomainUrn
-    # Real dataset URNs the agent's spec section says it reads from. The Agent
-    # entity models these as upstream lineage, so this produces a genuine
-    # data -> agent edge in the graph rather than a decorative one.
+    # Real dataset URNs the agent's spec section says it reads from. Kept as
+    # documentation only — NOT passed as consumes_datasets to the Agent SDK
+    # helper. Emitting that as upstream lineage produces a dataset -> aiAgent
+    # "DownstreamOf" edge that this DataHub version's GraphQL lineage-path
+    # resolver cannot resolve (aiAgent is a very new/experimental entity type,
+    # not yet fully wired into getBulkEntityLineageV2's path resolution),
+    # which throws a server error that Apollo's default error policy turns
+    # into a permanently-stuck Lineage tab for app_nwms_product /
+    # app_nwms_inventory. Revisit once DataHub ships full aiAgent lineage
+    # support.
     consumes: Sequence[str]
 
 
@@ -1253,7 +1260,6 @@ def register_agents(client: DataHubClient, report: Reporter) -> None:
             platform="google-adk",
             domain=str(spec.domain),
             owners=[AgentOwner(id=str(spec.owner), type=str(OWNERSHIP_TYPE_AI_AGENT))],
-            consumes_datasets=list(spec.consumes),
         )
         existed = graph.exists(agent.urn)
         agent.emit(graph)
@@ -1261,7 +1267,7 @@ def register_agents(client: DataHubClient, report: Reporter) -> None:
             existed,
             "ai agent",
             spec.name,
-            f"{len(spec.consumes)} upstream datasets",
+            "no dataset lineage (see AgentSpec.consumes comment)",
         )
 
 
