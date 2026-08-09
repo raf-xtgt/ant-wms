@@ -35,7 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setIsLoading(false);
           
           if (pathname === "/") {
-            router.push("/floor-layout");
+            router.push("/dashboard");
           }
         } catch (error) {
           console.error("Auth validation failed, clearing token", error);
@@ -74,7 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem("ant_wms_tenant_guid", newTenantGuid);
     setToken(newToken);
     setUser(newUser);
-    router.push("/floor-layout");
+    router.push("/dashboard");
   };
 
   const logout = () => {

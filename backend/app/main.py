@@ -27,6 +27,7 @@ from app.routers import app_nwms_grn_import_job_router
 from app.routers import app_nwms_shuffle_task_router
 from app.routers import app_nwms_agents_router
 from app.routers import app_nwms_audit_trail_router
+from app.routers import app_nwms_dashboard_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -94,6 +95,9 @@ def create_app() -> FastAPI:
 
     # In-app SKU journey view (reads across all domains above, no new table)
     app.include_router(app_nwms_audit_trail_router.router, prefix=url_prefix, tags=["audit-trail"])
+
+    # Landing-page overview (aggregates across all domains above, no new table)
+    app.include_router(app_nwms_dashboard_router.router, prefix=url_prefix, tags=["dashboard"])
 
     return app
 
