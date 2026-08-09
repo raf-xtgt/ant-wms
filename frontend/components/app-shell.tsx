@@ -9,6 +9,7 @@ import {
   PackageOpen,
   Truck,
   TrendingUp,
+  Route,
   PanelLeftClose,
   PanelLeft,
   Warehouse,
@@ -35,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { title: "Goods Allocation", href: "/goods-allocation", icon: PackageOpen },
   { title: "Fulfillment", href: "/fulfillment", icon: Truck },
   { title: "Market Trends", href: "/market-trends", icon: TrendingUp },
+  { title: "Audit Trail", href: "/audit-trail", icon: Route },
 ]
 
 export function AppShell({ children }: { children: React.ReactNode }) {

@@ -18,6 +18,7 @@ export * from "./app_nwms_picking_step_model";
 export * from "./app_nwms_data_import_job_model";
 export * from "./app_nwms_grn_import_job_model";
 export * from "./app_nwms_shuffle_task_model";
+export * from "./app_nwms_audit_trail_model";
 export * from "./auth_model";
 export * from "./agents_model";
 

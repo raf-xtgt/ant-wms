@@ -3,17 +3,8 @@
 import { useCallback, useEffect, useState } from "react"
 import { cn } from "@/lib/utils"
 import { productService } from "@/lib/api/service"
-import { AuditTrailBar } from "@/components/market-trends/AuditTrailBar"
 import { DemandReportTab } from "@/components/market-trends/DemandReportTab"
 import { ReslotTasksTab } from "@/components/market-trends/ReslotTasksTab"
-
-/** The SKU the audit-trail bar currently points at. */
-export interface FocusSku {
-  sku: string
-  name: string
-  /** True only for the auto-picked default, so the bar can label it as such. */
-  isTopSeller: boolean
-}
 
 type MarketTrendsTab = "demand-report" | "reslot-tasks"
 
@@ -26,9 +17,6 @@ const TABS: { id: MarketTrendsTab; label: string }[] = [
 
 export function MarketTrendsTabs() {
   const [activeTab, setActiveTab] = useState<MarketTrendsTab>("demand-report")
-
-  // Lifted so switching tabs doesn't lose the SKU you were looking at.
-  const [focusSku, setFocusSku] = useState<FocusSku | null>(null)
 
   // Has any SKU ever been classified? Drives the Reslot tab's empty state,
   // which needs to distinguish "ran it, found nothing" from "nothing to run on
@@ -45,19 +33,6 @@ export function MarketTrendsTabs() {
   }, [])
 
   useEffect(() => {
-    // Fired here rather than inside AuditTrailBar so it runs once for the page
-    // rather than once per tab switch — the bar unmounts with nothing, the tabs
-    // do not.
-    productService
-      .getTopSelling()
-      .then((product) =>
-        setFocusSku({ sku: product.sku, name: product.name, isTopSeller: true })
-      )
-      .catch(() => {
-        // A 404 here is the expected shape of a fresh tenant with nothing
-        // shipped, not a failure. The bar renders its own empty state.
-      })
-
     refreshAnalyzedFlag()
   }, [refreshAnalyzedFlag])
 
@@ -85,8 +60,6 @@ export function MarketTrendsTabs() {
           </button>
         ))}
       </div>
-
-      <AuditTrailBar focusSku={focusSku} onFocusSku={setFocusSku} />
 
       <div className="flex flex-1 flex-col overflow-hidden">
         {activeTab === "demand-report" && <DemandReportTab onAnalyzed={refreshAnalyzedFlag} />}

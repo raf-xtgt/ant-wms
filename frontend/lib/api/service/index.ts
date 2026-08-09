@@ -18,6 +18,7 @@ export { pickingStepService } from "./app_nwms_picking_step_service";
 export { dataImportJobService } from "./app_nwms_data_import_job_service";
 export { grnImportJobService } from "./app_nwms_grn_import_job_service";
 export { shuffleTaskService } from "./app_nwms_shuffle_task_service";
+export { auditTrailService } from "./app_nwms_audit_trail_service";
 export { authService } from "./auth_service";
 export { agentsService } from "./agents_service";
 
