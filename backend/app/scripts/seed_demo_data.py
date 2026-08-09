@@ -600,7 +600,12 @@ async def main() -> int:
 
         rule("NEXT STEPS")
         print("  1. In the browser console on the app, run:")
-        print(f"       localStorage.setItem('ant_wms_token', '{access_token}'); location.reload()")
+        print(f"       localStorage.setItem('ant_wms_token', '{access_token}');")
+        print(f"       localStorage.setItem('ant_wms_tenant_guid', '{tenant_guid}');")
+        print("       location.reload()")
+        print("     Both keys are required — AuthProvider.login() normally sets both, and")
+        print("     tenant_guid alone is what AuditTrailBar's 'View Audit Trail in DataHub'")
+        print("     button needs to enable itself.")
         print("  2. Demand Report already shows 3 classified SKUs and 2 not-yet-analyzed —")
         print("     those 3 were classified by a real cycle above, tags and lineage included.")
         print("  3. Click 'Run Analysis' live — it DECLINES. The tenant's own freshness")

@@ -606,7 +606,7 @@ class DataHubOptimizationPublisher:
         return flow
 
     # ------------------------------------------------------------------
-    # Completion: clear reslot-candidate, apply reslot-resolved, then clear it
+    # Completion: swap reslot-candidate for reslot-resolved
     # ------------------------------------------------------------------
 
     def complete_task_tags(
@@ -617,19 +617,20 @@ class DataHubOptimizationPublisher:
         product_name: str,
         existing_demand_tag: str | None,
     ) -> OptimizationPublishResult:
-        """On task completion: clear reslot-candidate.
+        """On task completion: replace reslot-candidate with reslot-resolved.
 
-        Briefly applies reslot-resolved then clears it in the same call
-        (since there's no natural next-cycle trigger to clear it, and we don't
-        want a transient tag permanently dangling).
-
-        The final state: only the demand tag remains (if any).
+        reslot-resolved stays applied — there's no next-cycle trigger to clear
+        it, and that's fine: it's a closed-history marker, not a transient
+        status. write_reslot_candidate_tag() rebuilds the tags list from
+        scratch when this SKU next becomes a candidate, which is what
+        naturally clears it — the same "clear old, then apply new" pattern the
+        demand tags already use, just triggered by the next reslot rather than
+        the next classification cycle.
         """
         from datahub.metadata.urns import TagUrn
         from datahub.sdk.dataset import Dataset
 
-        # Final state: only the demand tag (reslot-candidate gone, reslot-resolved gone)
-        tags = []
+        tags = [TagUrn(RESLOT_RESOLVED_TAG)]
         if existing_demand_tag:
             tags.append(TagUrn(existing_demand_tag))
 
@@ -652,7 +653,7 @@ class DataHubOptimizationPublisher:
             )
             self.client.entities.upsert(dataset)
         except Exception as exc:
-            logger.warning("Failed to clear reslot tags for SKU %s: %s", sku, exc)
+            logger.warning("Failed to write reslot-resolved for SKU %s: %s", sku, exc)
             return OptimizationPublishResult(
                 status="failed", error=f"{type(exc).__name__}: {exc}"
             )
