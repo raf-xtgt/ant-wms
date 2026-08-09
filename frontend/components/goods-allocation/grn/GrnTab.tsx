@@ -11,6 +11,7 @@ import type {
   WarehouseResponse,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import { GrnToolbar } from "@/components/goods-allocation/grn/GrnToolbar"
 import { GrnTable } from "@/components/goods-allocation/grn/GrnTable"
 import { NewGrnDrawer } from "@/components/goods-allocation/grn/NewGrnDrawer"
@@ -148,7 +149,9 @@ export function GrnTab() {
       )}
 
       <div className="flex flex-1 flex-col overflow-y-auto">
-        {showEmptyState ? (
+        {loading ? (
+          <LoadingState />
+        ) : showEmptyState ? (
           <div className="flex flex-1 items-center justify-center p-6">
             <div className="flex max-w-sm flex-col items-center gap-3 rounded-lg border border-dashed border-border p-8 text-center">
               <ClipboardList className="size-8 text-muted-foreground" />

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, ArrowRight, Info, MoreHorizontal, Sparkles, X } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -298,7 +299,9 @@ export function ReslotTasksTab({
         </div>
       )}
 
-      {showEmptyState ? (
+      {loading ? (
+        <LoadingState />
+      ) : showEmptyState ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="flex max-w-sm flex-col items-center gap-2 text-center">
             <span className="text-2xl" aria-hidden>

@@ -5,6 +5,7 @@ import { Package, Plus } from "lucide-react"
 import { orderService, warehouseService } from "@/lib/api/service"
 import type { OrderResponse, OrderStatus, WarehouseResponse } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import { OrdersToolbar } from "@/components/fulfillment/OrdersToolbar"
 import { OrdersTable } from "@/components/fulfillment/OrdersTable"
 import { NewOrderDrawer } from "@/components/fulfillment/NewOrderDrawer"
@@ -122,7 +123,9 @@ export function OrdersList() {
       />
 
       <div className="flex flex-1 flex-col overflow-y-auto">
-        {showEmptyState ? (
+        {loading ? (
+          <LoadingState />
+        ) : showEmptyState ? (
           <div className="flex flex-1 items-center justify-center p-6">
             <div className="flex max-w-sm flex-col items-center gap-3 rounded-lg border border-dashed border-border p-8 text-center">
               <Package className="size-8 text-muted-foreground" />

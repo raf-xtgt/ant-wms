@@ -5,6 +5,7 @@ import { PackageSearch, Plus, Upload } from "lucide-react"
 import { productService } from "@/lib/api/service"
 import type { ProductResponse } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import { ProductToolbar } from "@/components/goods-allocation/inventory/ProductToolbar"
 import { ProductTable } from "@/components/goods-allocation/inventory/ProductTable"
 import { ProductFormDrawer } from "@/components/goods-allocation/inventory/ProductFormDrawer"
@@ -79,7 +80,9 @@ export function InventoryTab() {
       />
 
       <div className="flex flex-1 flex-col overflow-y-auto">
-        {showEmptyState ? (
+        {loading ? (
+          <LoadingState />
+        ) : showEmptyState ? (
           <div className="flex flex-1 items-center justify-center p-6">
             <div className="flex max-w-sm flex-col items-center gap-3 rounded-lg border border-dashed border-border p-8 text-center">
               <PackageSearch className="size-8 text-muted-foreground" />

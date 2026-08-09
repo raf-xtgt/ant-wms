@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -382,7 +383,9 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
         </div>
       </div>
 
-      {showEmptyState ? (
+      {loading ? (
+        <LoadingState />
+      ) : showEmptyState ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="flex max-w-sm flex-col items-center gap-2 text-center">
             <span className="text-2xl" aria-hidden>

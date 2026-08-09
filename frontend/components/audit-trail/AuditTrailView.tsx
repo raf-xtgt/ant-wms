@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import { Route, Search } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { LoadingState } from "@/components/ui/loading-state"
 import { auditTrailService, productService } from "@/lib/api/service"
 import type { AuditTrailResponse, ProductResponse } from "@/lib/api/model"
 import { JourneyDiagram, JourneyLegend } from "@/components/audit-trail/JourneyDiagram"
@@ -128,7 +129,7 @@ export function AuditTrailView() {
           </div>
         </div>
       ) : loading ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">Loading journey...</p>
+        <LoadingState label="Loading journey..." />
       ) : error ? (
         <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}

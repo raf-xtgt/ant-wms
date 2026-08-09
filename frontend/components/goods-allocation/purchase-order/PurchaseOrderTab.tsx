@@ -9,6 +9,7 @@ import type {
   WarehouseResponse,
 } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/ui/loading-state"
 import { PurchaseOrderToolbar } from "@/components/goods-allocation/purchase-order/PurchaseOrderToolbar"
 import {
   PurchaseOrderEmptyState,
@@ -124,7 +125,9 @@ export function PurchaseOrderTab() {
       />
 
       <div className="flex flex-1 flex-col overflow-y-auto">
-        {showEmptyState ? (
+        {loading ? (
+          <LoadingState />
+        ) : showEmptyState ? (
           <PurchaseOrderEmptyState onNewClick={() => setCreatingNew(true)} />
         ) : showNoResults ? (
           <div className="flex flex-1 items-center justify-center p-6">

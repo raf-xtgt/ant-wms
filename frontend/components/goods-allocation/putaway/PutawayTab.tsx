@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { putawayTaskService } from "@/lib/api/service"
 import type { PutawayStatusCounts, PutawayTaskBoardItem } from "@/lib/api/model"
+import { LoadingState } from "@/components/ui/loading-state"
 import { PutawaySummaryTiles } from "@/components/goods-allocation/putaway/PutawaySummaryTiles"
 import { PutawayFilters } from "@/components/goods-allocation/putaway/PutawayFilters"
 import { PutawayTable } from "@/components/goods-allocation/putaway/PutawayTable"
@@ -114,7 +115,9 @@ export function PutawayTab() {
       />
 
       <div className="flex flex-1 flex-col overflow-y-auto">
-        {showEmptyState ? (
+        {loading ? (
+          <LoadingState />
+        ) : showEmptyState ? (
           <div className="flex flex-1 items-center justify-center p-6">
             <div className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-dashed border-border p-8 text-center">
               <p className="text-sm font-medium text-foreground">Nothing to put away</p>
