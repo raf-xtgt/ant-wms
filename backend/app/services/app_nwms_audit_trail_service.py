@@ -71,6 +71,7 @@ class AuditTrailService:
         if via_csv:
             return AuditTrailEvent(
                 stage="onboarded",
+                group="onboarded",
                 label="Uploaded via inventory CSV",
                 timestamp=product.created_date,
                 agent=DATA_ENGINEER,
@@ -78,6 +79,7 @@ class AuditTrailService:
             )
         return AuditTrailEvent(
             stage="onboarded",
+            group="onboarded",
             label="Product added",
             timestamp=product.created_date,
         )
@@ -97,7 +99,9 @@ class AuditTrailService:
         )
         rows = result.all()
         if not rows:
-            return [AuditTrailEvent(stage="received", label=_PLACEHOLDERS["received"])]
+            return [
+                AuditTrailEvent(stage="received", group="received", label=_PLACEHOLDERS["received"])
+            ]
 
         grn_guids = [grn.guid for _, grn in rows]
         import_result = await self.db.execute(
@@ -111,6 +115,7 @@ class AuditTrailService:
             events.append(
                 AuditTrailEvent(
                     stage="received",
+                    group="received",
                     label=f"Received via {grn.grn_number}",
                     detail=f"{item.quantity_received} units"
                     + (" — matched to a PO" if item.matched_po_item_guid else ""),
@@ -141,7 +146,9 @@ class AuditTrailService:
         )
         rows = result.all()
         if not rows:
-            return [AuditTrailEvent(stage="putaway", label=_PLACEHOLDERS["putaway"])]
+            return [
+                AuditTrailEvent(stage="putaway", group="putaway", label=_PLACEHOLDERS["putaway"])
+            ]
 
         events: list[AuditTrailEvent] = []
         for task, location in rows:
@@ -149,6 +156,7 @@ class AuditTrailService:
             events.append(
                 AuditTrailEvent(
                     stage="putaway",
+                    group="putaway",
                     label=f"Stored at {location.location_code}",
                     detail=f"{task.quantity} units",
                     timestamp=task.updated_date,
@@ -175,11 +183,14 @@ class AuditTrailService:
         )
         rows = result.all()
         if not rows:
-            return [AuditTrailEvent(stage="shipped", label=_PLACEHOLDERS["shipped"])]
+            return [
+                AuditTrailEvent(stage="shipped", group="shipped", label=_PLACEHOLDERS["shipped"])
+            ]
 
         return [
             AuditTrailEvent(
                 stage="shipped",
+                group="shipped",
                 label=f"Shipped in Order #{order.order_number}",
                 detail=f"{item.quantity_picked} units",
                 timestamp=order.order_date,
@@ -189,11 +200,16 @@ class AuditTrailService:
 
     async def _classified_events(self, product: Product) -> list[AuditTrailEvent]:
         if product.last_analysis_date is None:
-            return [AuditTrailEvent(stage="classified", label=_PLACEHOLDERS["classified"])]
+            return [
+                AuditTrailEvent(
+                    stage="classified", group="classified", label=_PLACEHOLDERS["classified"]
+                )
+            ]
 
         return [
             AuditTrailEvent(
                 stage="classified",
+                group="classified",
                 label=f"Classified as {product.demand_classification}",
                 detail=product.demand_rationale,
                 timestamp=product.last_analysis_date,
@@ -212,13 +228,16 @@ class AuditTrailService:
         )
         tasks = list(result.scalars())
         if not tasks:
-            return [AuditTrailEvent(stage="reslot", label=_PLACEHOLDERS["reslot"])]
+            return [
+                AuditTrailEvent(stage="reslot", group="reslot", label=_PLACEHOLDERS["reslot"])
+            ]
 
         events: list[AuditTrailEvent] = []
         for task in tasks:
             events.append(
                 AuditTrailEvent(
                     stage="reslot",
+                    group="reslot_flagged",
                     label="Flagged for reslot",
                     detail=task.reason,
                     timestamp=task.created_date,
@@ -230,6 +249,7 @@ class AuditTrailService:
                 events.append(
                     AuditTrailEvent(
                         stage="reslot",
+                        group="reslot_resolved",
                         label="Reslot resolved",
                         detail=f"{task.quantity} units relocated",
                         timestamp=task.updated_date,
