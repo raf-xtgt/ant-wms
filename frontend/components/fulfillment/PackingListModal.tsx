@@ -1,8 +1,6 @@
 "use client"
 
-import { useState } from "react"
 import { Printer } from "lucide-react"
-import { orderService } from "@/lib/api/service"
 import type { OrderResponse } from "@/lib/api/model"
 import {
   Dialog,
@@ -23,34 +21,10 @@ export interface PackingLine {
 interface PackingListModalProps {
   order: OrderResponse
   lines: PackingLine[]
-  /** Read-only view once the order is already packed — Confirm has nothing left to do. */
-  readOnly?: boolean
   onClose: () => void
-  onConfirmed: () => void
 }
 
-export function PackingListModal({
-  order,
-  lines,
-  readOnly = false,
-  onClose,
-  onConfirmed,
-}: PackingListModalProps) {
-  const [confirming, setConfirming] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleConfirm = async () => {
-    setConfirming(true)
-    setError(null)
-    try {
-      await orderService.confirmPacking(order.guid)
-      onConfirmed()
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to confirm packing")
-      setConfirming(false)
-    }
-  }
-
+export function PackingListModal({ order, lines, onClose }: PackingListModalProps) {
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[85vh] max-w-lg flex-col">
@@ -90,23 +64,12 @@ export function PackingListModal({
             <Printer className="size-3.5" />
             Print / Export
           </Button>
-
-          {error && (
-            <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
-              {error}
-            </div>
-          )}
         </div>
 
         <DialogFooter>
-          <Button variant="outline" size="sm" onClick={onClose} disabled={confirming}>
+          <Button size="sm" onClick={onClose}>
             Close
           </Button>
-          {!readOnly && (
-            <Button size="sm" onClick={handleConfirm} disabled={confirming}>
-              {confirming ? "Confirming..." : "Confirm"}
-            </Button>
-          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

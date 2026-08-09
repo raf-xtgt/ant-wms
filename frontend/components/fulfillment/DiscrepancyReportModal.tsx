@@ -16,15 +16,9 @@ import { Button } from "@/components/ui/button"
 interface DiscrepancyReportModalProps {
   order: OrderResponse
   onClose: () => void
-  /** [Proceed] is not itself a state change — packing confirmation is the real gate. */
-  onProceed: () => void
 }
 
-export function DiscrepancyReportModal({
-  order,
-  onClose,
-  onProceed,
-}: DiscrepancyReportModalProps) {
+export function DiscrepancyReportModal({ order, onClose }: DiscrepancyReportModalProps) {
   const [report, setReport] = useState<OrderDiscrepancyReportResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -95,7 +89,7 @@ export function DiscrepancyReportModal({
               {report?.has_shortages ? (
                 <p className="mt-3 flex items-center gap-1.5 text-sm text-destructive">
                   <TriangleAlert className="size-4 shrink-0" />
-                  {shortCount} item{shortCount === 1 ? "" : "s"} short — review before packing.
+                  {shortCount} item{shortCount === 1 ? "" : "s"} short — review before finalizing.
                 </p>
               ) : (
                 <p className="mt-3 text-sm text-muted-foreground">
@@ -111,11 +105,8 @@ export function DiscrepancyReportModal({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" size="sm" onClick={onClose}>
+          <Button size="sm" onClick={onClose}>
             Close
-          </Button>
-          <Button size="sm" onClick={onProceed} disabled={loading || Boolean(error)}>
-            Proceed
           </Button>
         </DialogFooter>
       </DialogContent>

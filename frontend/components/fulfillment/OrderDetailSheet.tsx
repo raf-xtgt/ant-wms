@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Bot, Cog, TriangleAlert } from "lucide-react"
+import { Check, Cog, TriangleAlert } from "lucide-react"
 import {
   orderItemService,
   orderService,
@@ -15,17 +15,17 @@ import type {
   PickingStepResponse,
   ProductResponse,
   WarehouseResponse,
+  WhLayoutNodeLocationResponse,
 } from "@/lib/api/model"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { fetchProductMap } from "@/components/fulfillment/lookups"
+import { Input } from "@/components/ui/input"
+import { fetchLocationMap, fetchProductMap } from "@/components/fulfillment/lookups"
 import { formatDate, orderStatusBadge } from "@/components/fulfillment/status"
-import { GenerateRouteModal } from "@/components/fulfillment/GenerateRouteModal"
-import { PickingListSheet } from "@/components/fulfillment/PickingListSheet"
 import { DiscrepancyReportModal } from "@/components/fulfillment/DiscrepancyReportModal"
 import { PackingListModal } from "@/components/fulfillment/PackingListModal"
-import { MarkShippedDialog } from "@/components/fulfillment/MarkShippedDialog"
+import { FinalizeShippedDialog } from "@/components/fulfillment/FinalizeShippedDialog"
 
 interface OrderDetailSheetProps {
   order: OrderResponse
@@ -35,7 +35,7 @@ interface OrderDetailSheetProps {
   onChanged: () => void
 }
 
-type OpenPanel = "generate" | "picking" | "discrepancy" | "packing" | "shipped" | null
+type OpenPanel = "discrepancy" | "packing" | "finalize" | null
 
 export function OrderDetailSheet({
   order: initialOrder,
@@ -46,11 +46,19 @@ export function OrderDetailSheet({
   const [order, setOrder] = useState(initialOrder)
   const [items, setItems] = useState<OrderItemResponse[]>([])
   const [products, setProducts] = useState<Map<string, ProductResponse>>(new Map())
+  const [locations, setLocations] = useState<Map<string, WhLayoutNodeLocationResponse>>(new Map())
   const [route, setRoute] = useState<PickingRouteResponse | null>(null)
   const [steps, setSteps] = useState<PickingStepResponse[]>([])
   const [loading, setLoading] = useState(true)
 
   const [panel, setPanel] = useState<OpenPanel>(null)
+  const [generatingRoute, setGeneratingRoute] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Picked-quantity drafts, keyed by step guid — pre-populated with quantity_to_pick
+  // so the common case (fully picked) is a single click, not a typed value.
+  const [draftQuantities, setDraftQuantities] = useState<Map<string, string>>(new Map())
+  const [markingStep, setMarkingStep] = useState<string | null>(null)
 
   const warehouseName =
     warehouses.find((w) => w.guid === order.warehouse_guid)?.name ?? "—"
@@ -63,16 +71,24 @@ export function OrderDetailSheet({
         pickingRouteService.list({ order_guid: order.guid, limit: 100 }),
       ])
       setItems(orderItems)
-      setProducts(await fetchProductMap(orderItems.map((item) => item.product_guid)))
 
       // One route per order in this phase; the list is newest-first.
       const currentRoute = routes[0] ?? null
       setRoute(currentRoute)
-      setSteps(
-        currentRoute
-          ? await pickingStepService.list({ route_guid: currentRoute.guid, limit: 100 })
-          : []
-      )
+      const routeSteps = currentRoute
+        ? await pickingStepService.list({ route_guid: currentRoute.guid, limit: 100 })
+        : []
+      setSteps(routeSteps)
+
+      const [productMap, locationMap] = await Promise.all([
+        fetchProductMap([
+          ...orderItems.map((item) => item.product_guid),
+          ...routeSteps.map((step) => step.product_guid),
+        ]),
+        fetchLocationMap(routeSteps.map((step) => step.location_guid)),
+      ])
+      setProducts(productMap)
+      setLocations(locationMap)
     } catch (err) {
       console.error(err)
     } finally {
@@ -83,6 +99,19 @@ export function OrderDetailSheet({
   useEffect(() => {
     load()
   }, [load])
+
+  // Any pending step without a draft yet starts pre-populated at its full qty-to-pick.
+  useEffect(() => {
+    setDraftQuantities((prev) => {
+      const next = new Map(prev)
+      for (const step of steps) {
+        if (step.status !== "completed" && !next.has(step.guid)) {
+          next.set(step.guid, String(step.quantity_to_pick))
+        }
+      }
+      return next
+    })
+  }, [steps])
 
   // Re-reads the order header plus its lines and route, and lets the list behind know.
   const refreshAll = useCallback(async () => {
@@ -97,12 +126,6 @@ export function OrderDetailSheet({
 
   const completedSteps = steps.filter((s) => s.status === "completed").length
   const allStepsDone = steps.length > 0 && completedSteps === steps.length
-  const routeCompleted = route?.status === "completed" || allStepsDone
-
-  const unitCount = useMemo(
-    () => items.reduce((sum, item) => sum + item.quantity_requested, 0),
-    [items]
-  )
 
   const packingLines = useMemo(
     () =>
@@ -115,7 +138,42 @@ export function OrderDetailSheet({
     [items, products]
   )
 
+  const handleGenerateRoute = async () => {
+    setGeneratingRoute(true)
+    setError(null)
+    try {
+      await orderService.generatePickingRoute(order.guid)
+      await refreshAll()
+    } catch (err: unknown) {
+      // The backend refuses to build a partial route and names the SKUs it
+      // could not resolve — surface that verbatim, it is the actionable part.
+      setError(err instanceof Error ? err.message : "Failed to generate picking route")
+    } finally {
+      setGeneratingRoute(false)
+    }
+  }
+
+  const handleMarkStepPicked = async (step: PickingStepResponse) => {
+    const raw = draftQuantities.get(step.guid) ?? String(step.quantity_to_pick)
+    const quantity = Number(raw)
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      setError("Enter a quantity of zero or more")
+      return
+    }
+    setMarkingStep(step.guid)
+    setError(null)
+    try {
+      await pickingStepService.markPicked(step.guid, { quantity_actually_picked: quantity })
+      await refreshAll()
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to mark step picked")
+    } finally {
+      setMarkingStep(null)
+    }
+  }
+
   const badge = orderStatusBadge(order.status)
+  const hasRoute = route !== null
 
   return (
     <>
@@ -134,32 +192,38 @@ export function OrderDetailSheet({
 
           <div className="flex-1 space-y-5 overflow-y-auto px-4">
             <section>
-              <h3 className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              <h3 className="mb-2 flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
                 Line Items
+                {hasRoute && (
+                  <Badge variant="secondary" className="normal-case">
+                    <Cog className="size-3" />
+                    Deterministic
+                  </Badge>
+                )}
+                {hasRoute && (
+                  <span className="normal-case font-normal text-muted-foreground">
+                    {completedSteps} of {steps.length} picked
+                  </span>
+                )}
               </h3>
+
               {loading ? (
                 <p className="py-4 text-sm text-muted-foreground">Loading...</p>
               ) : items.length === 0 ? (
                 <p className="py-4 text-sm text-muted-foreground">
                   This order has no line items — picking route generation will refuse it.
                 </p>
-              ) : (
+              ) : !hasRoute ? (
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-border text-xs font-medium tracking-wide text-muted-foreground uppercase">
                       <th className="py-2">Product</th>
                       <th className="w-28 py-2 text-right">Qty Requested</th>
-                      <th className="w-28 py-2 text-right">Qty Picked</th>
                     </tr>
                   </thead>
                   <tbody>
                     {items.map((item) => {
                       const product = products.get(item.product_guid)
-                      // Only a finished route makes a gap meaningful — mid-pick,
-                      // an unpicked line is simply not reached yet.
-                      const isShort =
-                        routeCompleted && item.quantity_picked < item.quantity_requested
-
                       return (
                         <tr key={item.guid} className="border-b border-border/60">
                           <td className="py-2">
@@ -169,13 +233,90 @@ export function OrderDetailSheet({
                           <td className="py-2 text-right tabular-nums">
                             {item.quantity_requested}
                           </td>
-                          <td className="py-2 text-right tabular-nums">
-                            <span className="inline-flex items-center gap-1">
-                              {item.quantity_picked}
-                              {isShort && (
-                                <TriangleAlert className="size-3.5 text-destructive" />
-                              )}
-                            </span>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                      <th className="w-10 py-2">Seq</th>
+                      <th className="py-2">Product</th>
+                      <th className="py-2">Location</th>
+                      <th className="w-24 py-2 text-right">Qty to Pick</th>
+                      <th className="w-32 py-2 text-right">Picked</th>
+                      <th className="w-24 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {steps.map((step) => {
+                      const product = products.get(step.product_guid)
+                      const location = locations.get(step.location_guid)
+                      const isDone = step.status === "completed"
+                      const isShort = isDone && step.quantity_actually_picked < step.quantity_to_pick
+                      const canEdit = order.status === "picking" && !isDone
+
+                      return (
+                        <tr key={step.guid} className="border-b border-border/60">
+                          <td className="py-2 tabular-nums text-muted-foreground">
+                            {step.step_sequence}
+                          </td>
+                          <td className="py-2">
+                            <p className="font-medium text-foreground">{product?.sku ?? "—"}</p>
+                            <p className="text-xs text-muted-foreground">{product?.name ?? ""}</p>
+                          </td>
+                          <td className="py-2 text-muted-foreground">
+                            {location?.location_code ?? "—"}
+                          </td>
+                          <td className="py-2 text-right tabular-nums">{step.quantity_to_pick}</td>
+                          <td className="py-2 text-right">
+                            {canEdit ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <Input
+                                  type="number"
+                                  min={0}
+                                  value={draftQuantities.get(step.guid) ?? String(step.quantity_to_pick)}
+                                  onChange={(e) =>
+                                    setDraftQuantities((prev) =>
+                                      new Map(prev).set(step.guid, e.target.value)
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") handleMarkStepPicked(step)
+                                  }}
+                                  className="h-7 w-16 text-right"
+                                />
+                                <Button
+                                  size="icon-xs"
+                                  aria-label={`Mark step ${step.step_sequence} picked`}
+                                  disabled={markingStep === step.guid}
+                                  onClick={() => handleMarkStepPicked(step)}
+                                >
+                                  <Check className="size-3.5" />
+                                </Button>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                {isDone ? step.quantity_actually_picked : "—"}
+                                {isShort && (
+                                  <TriangleAlert className="size-3.5 text-destructive" />
+                                )}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2">
+                            {isShort ? (
+                              <Badge variant="outline" className="text-destructive">
+                                <TriangleAlert className="size-3" />
+                                Short
+                              </Badge>
+                            ) : isDone ? (
+                              <Badge variant="default">Picked</Badge>
+                            ) : (
+                              <Badge variant="outline">Pending</Badge>
+                            )}
                           </td>
                         </tr>
                       )
@@ -185,29 +326,11 @@ export function OrderDetailSheet({
               )}
             </section>
 
-            <section>
-              <h3 className="mb-2 flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                Picking Route
-                {route && (
-                  <Badge variant="secondary">
-                    {route.generation_method === "agentic" ? (
-                      <Bot className="size-3" />
-                    ) : (
-                      <Cog className="size-3" />
-                    )}
-                    {route.generation_method === "agentic" ? "Agentic" : "Deterministic"}
-                  </Badge>
-                )}
-              </h3>
-              {route ? (
-                <p className="text-sm text-muted-foreground">
-                  Generated {formatDate(route.created_date)} · {completedSteps} of {steps.length}{" "}
-                  steps complete
-                </p>
-              ) : (
-                <p className="text-sm text-muted-foreground">No route generated yet.</p>
-              )}
-            </section>
+            {error && (
+              <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
+                {error}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
@@ -216,21 +339,27 @@ export function OrderDetailSheet({
             </Button>
 
             {order.status === "pending" && (
-              <Button size="sm" onClick={() => setPanel("generate")}>
-                Generate Picking Route →
+              <Button size="sm" onClick={handleGenerateRoute} disabled={generatingRoute}>
+                {generatingRoute ? "Generating..." : "Generate Picking Route →"}
               </Button>
             )}
 
-            {order.status === "picking" && !allStepsDone && (
-              <Button size="sm" disabled={!route} onClick={() => setPanel("picking")}>
-                View Picking List →
-              </Button>
-            )}
-
-            {order.status === "picking" && allStepsDone && (
-              <Button size="sm" onClick={() => setPanel("discrepancy")}>
-                View Discrepancy Report →
-              </Button>
+            {order.status === "picking" && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => setPanel("discrepancy")}>
+                  View Discrepancy Report
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!allStepsDone}
+                  title={
+                    allStepsDone ? undefined : "Available once every step has been marked picked."
+                  }
+                  onClick={() => setPanel("finalize")}
+                >
+                  Finalize &amp; Mark Shipped →
+                </Button>
+              </>
             )}
 
             {order.status === "packed" && (
@@ -238,63 +367,31 @@ export function OrderDetailSheet({
                 <Button variant="outline" size="sm" onClick={() => setPanel("packing")}>
                   View Packing List
                 </Button>
-                <Button size="sm" onClick={() => setPanel("shipped")}>
-                  Mark Shipped →
+                <Button size="sm" onClick={() => setPanel("finalize")}>
+                  Finalize &amp; Mark Shipped →
                 </Button>
               </>
+            )}
+
+            {order.status === "shipped" && (
+              <Button variant="outline" size="sm" onClick={() => setPanel("packing")}>
+                View Packing List
+              </Button>
             )}
           </div>
         </SheetContent>
       </Sheet>
 
-      {panel === "generate" && (
-        <GenerateRouteModal
-          order={order}
-          lineCount={items.length}
-          unitCount={unitCount}
-          onClose={() => setPanel(null)}
-          onGenerated={async () => {
-            setPanel(null)
-            await refreshAll()
-          }}
-        />
-      )}
-
-      {panel === "picking" && route && (
-        <PickingListSheet
-          order={order}
-          route={route}
-          onClose={() => setPanel(null)}
-          onChanged={refreshAll}
-          onViewDiscrepancy={() => setPanel("discrepancy")}
-        />
-      )}
-
       {panel === "discrepancy" && (
-        <DiscrepancyReportModal
-          order={order}
-          onClose={() => setPanel(null)}
-          // Proceeding is navigation, not a state change — packing confirmation
-          // in the next modal is the actual gate.
-          onProceed={() => setPanel("packing")}
-        />
+        <DiscrepancyReportModal order={order} onClose={() => setPanel(null)} />
       )}
 
       {panel === "packing" && (
-        <PackingListModal
-          order={order}
-          lines={packingLines}
-          readOnly={order.status !== "picking"}
-          onClose={() => setPanel(null)}
-          onConfirmed={async () => {
-            setPanel(null)
-            await refreshAll()
-          }}
-        />
+        <PackingListModal order={order} lines={packingLines} onClose={() => setPanel(null)} />
       )}
 
-      {panel === "shipped" && (
-        <MarkShippedDialog
+      {panel === "finalize" && (
+        <FinalizeShippedDialog
           order={order}
           onClose={() => setPanel(null)}
           onShipped={async () => {

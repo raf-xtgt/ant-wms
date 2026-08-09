@@ -14,24 +14,33 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 
-interface MarkShippedDialogProps {
+interface FinalizeShippedDialogProps {
   order: OrderResponse
   onClose: () => void
   onShipped: () => void
 }
 
-export function MarkShippedDialog({ order, onClose, onShipped }: MarkShippedDialogProps) {
+/**
+ * Collapses confirm-packing and mark-shipped into one action. A "picking" order
+ * needs both calls; a "packed" order (e.g. a retry after mark-shipped failed
+ * last time) only needs the second — the backend has no combined endpoint, so
+ * this is the frontend's call to make them read as one step.
+ */
+export function FinalizeShippedDialog({ order, onClose, onShipped }: FinalizeShippedDialogProps) {
   const [shipping, setShipping] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const handleShip = async () => {
+  const handleConfirm = async () => {
     setShipping(true)
     setError(null)
     try {
+      if (order.status === "picking") {
+        await orderService.confirmPacking(order.guid)
+      }
       await orderService.markShipped(order.guid)
       onShipped()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to mark order shipped")
+      setError(err instanceof Error ? err.message : "Failed to finalize and ship this order")
       setShipping(false)
     }
   }
@@ -40,9 +49,10 @@ export function MarkShippedDialog({ order, onClose, onShipped }: MarkShippedDial
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>Mark Order Shipped — {order.order_number}</DialogTitle>
+          <DialogTitle>Finalize &amp; Mark Shipped — {order.order_number}</DialogTitle>
           <DialogDescription>
-            Confirm this order has been packed and handed off for delivery.
+            Confirms packing and marks this order shipped in one step. Inventory is decremented
+            for everything picked.
           </DialogDescription>
         </DialogHeader>
 
@@ -65,8 +75,8 @@ export function MarkShippedDialog({ order, onClose, onShipped }: MarkShippedDial
           <Button variant="outline" size="sm" onClick={onClose} disabled={shipping}>
             Cancel
           </Button>
-          <Button size="sm" onClick={handleShip} disabled={shipping}>
-            {shipping ? "Shipping..." : "Mark Shipped"}
+          <Button size="sm" onClick={handleConfirm} disabled={shipping}>
+            {shipping ? "Finalizing..." : "Confirm & Ship"}
           </Button>
         </DialogFooter>
       </DialogContent>
