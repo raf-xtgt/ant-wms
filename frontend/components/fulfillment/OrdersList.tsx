@@ -28,6 +28,15 @@ export function OrdersList() {
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  // Lets other pages (Market Trends' stale-data banner) land here with the New
+  // Order modal already open, instead of the user retracing the nav manually.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("new") === "1") {
+      setCreatingNew(true)
+      window.history.replaceState(null, "", window.location.pathname)
+    }
+  }, [])
+
   useEffect(() => {
     warehouseService
       .list()

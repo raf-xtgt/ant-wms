@@ -1,7 +1,17 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AlertTriangle, Info, Search, Sparkles, TrendingDown, TrendingUp, X } from "lucide-react"
+import { useRouter } from "next/navigation"
+import {
+  AlertTriangle,
+  ArrowRight,
+  Info,
+  Search,
+  Sparkles,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -84,6 +94,7 @@ function ClassificationTag({ product }: { product: ProductResponse }) {
 }
 
 function DeclinedBanner({ result }: { result: MarketTrendCycleResponse }) {
+  const router = useRouter()
   const gate = result.trust_gate
   const datasets = (gate?.datasets_checked ?? []).map(datasetNameFromUrn)
   const descriptions = (gate?.failing_assertions ?? [])
@@ -124,6 +135,20 @@ function DeclinedBanner({ result }: { result: MarketTrendCycleResponse }) {
           ? `0 of ${result.eligible_count} eligible SKUs reclassified this cycle.`
           : "Nothing was reclassified this cycle."}
       </p>
+
+      <p className="mt-3 text-sm text-amber-700/90 dark:text-amber-300/90">
+        The freshness check reads the most recent order date — creating one clears it. Fastest
+        way there:
+      </p>
+      <Button
+        size="xs"
+        variant="outline"
+        className="mt-2 border-amber-500/40 text-amber-800 hover:bg-amber-500/10 dark:text-amber-200"
+        onClick={() => router.push("/fulfillment?new=1")}
+      >
+        Create Fulfillment Sales Order
+        <ArrowRight className="size-3.5" />
+      </Button>
     </div>
   )
 }
