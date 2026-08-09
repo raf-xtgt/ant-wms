@@ -84,7 +84,14 @@ async def run_cycle(
     # Step 2: Trust gate
     # ------------------------------------------------------------------
     logger.info("Market Trend Analyst: Step 2 — trust gate")
-    gate = publisher.check_trust_gate(dataset_urns)
+    # The freshness assertion is evaluated lazily inside check_trust_gate(), which
+    # is sync — so the one thing it cannot do for itself is the Postgres read.
+    latest_order = await service.latest_order_date(tenant_guid)
+    gate = publisher.check_trust_gate(
+        dataset_urns,
+        tenant_guid=tenant_guid,
+        latest_order_date=latest_order,
+    )
     logger.info("  Trust gate result: trusted=%s, failing=%d", gate.trusted, len(gate.failing_assertions))
 
     if not gate.trusted:

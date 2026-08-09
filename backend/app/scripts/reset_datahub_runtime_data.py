@@ -20,12 +20,14 @@ What this deletes — everything an agent creates while the app runs:
       "ant-wms-warehouse-optimization" flows, then the two flows themselves
     - every document whose id matches one of the known dynamic-rationale/
       findings prefixes (see DYNAMIC_DOCUMENT_PREFIXES below)
+    - every order-freshness assertion (one per tenant, created lazily by the
+      Market Trend Analyst's trust gate — plus the legacy pre-tenant global one
+      that bootstrap used to create, if this instance is old enough to have it)
 
 What this deliberately leaves alone — bootstrap_datahub.py's own output:
     - the 4 domains, the glossary node + 9 terms, the 7 tags, the 6 actors +
       the AI Agent ownership type, the 12 table-level datasets on platform
-      "postgres", the data product, the freshness assertion, and the 2
-      Institutional Knowledge documents.
+      "postgres", the data product, and the 2 Institutional Knowledge documents.
 
 Why entity-type-only filters aren't safe here, verified live against this
 instance before writing this script:
@@ -58,6 +60,7 @@ from app.agents.datahub_client import (
     decision_flow_urn,
     import_flow_urn,
 )
+from app.services.datahub_trend_publisher import FRESHNESS_ASSERTION_URN_PREFIX
 
 # Document-id prefixes every runtime publisher uses. Not exported from
 # datahub_client.py like the platform/flow constants are, because each one is
@@ -151,6 +154,21 @@ def _find_dynamic_document_urns(graph) -> list[str]:
     return matched
 
 
+def _find_freshness_assertion_urns(graph) -> list[str]:
+    """Every order-freshness assertion this app has written.
+
+    Per-tenant now, so these accumulate one per tenant that has ever run a Market
+    Trend Analyst cycle — runtime data, not scaffold. The prefix also catches the
+    legacy global `ant-wms-order-freshness` assertion that bootstrap's removed
+    Phase 2H used to create, which is otherwise dead weight holding a stale
+    FAILURE nothing ever rewrites.
+    """
+    all_assertions = graph.get_urns_by_filter(entity_types=["assertion"])
+    return [
+        urn for urn in all_assertions if urn.startswith(FRESHNESS_ASSERTION_URN_PREFIX)
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -172,11 +190,12 @@ def main() -> None:
     print("Restores the instance to its state right after bootstrap_datahub.py's first run.")
     print(
         "Leaves the bootstrap scaffold (domains, glossary, tags, the 12 table datasets,\n"
-        "data product, assertion, and the 2 Institutional Knowledge documents) untouched.\n"
+        "data product, and the 2 Institutional Knowledge documents) untouched.\n"
     )
 
     job_urns = _find_import_job_urns(graph)
     doc_urns = _find_dynamic_document_urns(graph)
+    assertion_urns = _find_freshness_assertion_urns(graph)
     flow_urns = [
         ("import flow", str(import_flow_urn())),
         ("optimization decision flow", str(decision_flow_urn())),
@@ -187,6 +206,7 @@ def main() -> None:
         print(f"  - every dataset on platform '{platform}' ({label})")
     print(f"  - {len(job_urns)} dataJob(s) inside the import/optimization flows")
     print(f"  - {len(doc_urns)} dynamic rationale/findings document(s)")
+    print(f"  - {len(assertion_urns)} order-freshness assertion(s)")
     print("  - the 2 agent-process flows themselves")
 
     if not args.dry_run and not args.force:
@@ -201,6 +221,7 @@ def main() -> None:
 
     _delete_by_urn_file("Import/optimization dataJobs", job_urns, args.dry_run)
     _delete_by_urn_file("Dynamic rationale/findings documents", doc_urns, args.dry_run)
+    _delete_by_urn_file("Order-freshness assertions", assertion_urns, args.dry_run)
 
     for label, urn in flow_urns:
         _delete_by_urn(label, urn, args.dry_run)

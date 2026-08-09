@@ -41,6 +41,10 @@ from app.agents.datahub_client import (
     decision_process_job_name,
     sku_dataset_urn,
 )
+from app.services.datahub_trend_publisher import (
+    FRESHNESS_ASSERTION_URN_PREFIX,
+    tenant_freshness_assertion_urn,
+)
 
 if TYPE_CHECKING:
     from datahub.sdk import DataFlow
@@ -176,7 +180,9 @@ class DataHubOptimizationPublisher:
 
         # Step 4-5: Check assertion history after lineage timestamp
         source_urns = [ORDER_DATASET_URN, ORDER_ITEM_DATASET_URN]
-        failure_after = self._find_assertion_failure_after(source_urns, lineage_ts_ms)
+        failure_after = self._find_assertion_failure_after(
+            source_urns, lineage_ts_ms, tenant_guid
+        )
         if failure_after is not None:
             return StalenessResult(
                 stale=True,
@@ -227,20 +233,25 @@ class DataHubOptimizationPublisher:
         return None
 
     def _find_assertion_failure_after(
-        self, source_urns: list[str], after_ms: int
+        self, source_urns: list[str], after_ms: int, tenant_guid: uuid.UUID | str
     ) -> int | None:
         """Check assertion run-event history on source datasets.
 
         Returns the timestamp (ms) of the first FAILURE after `after_ms`,
         or None if no such failure exists.
         """
+        own_freshness_urn = tenant_freshness_assertion_urn(tenant_guid)
         for urn in source_urns:
-            failure_ts = self._check_assertions_for_dataset(urn, after_ms)
+            failure_ts = self._check_assertions_for_dataset(
+                urn, after_ms, own_freshness_urn
+            )
             if failure_ts is not None:
                 return failure_ts
         return None
 
-    def _check_assertions_for_dataset(self, urn: str, after_ms: int) -> int | None:
+    def _check_assertions_for_dataset(
+        self, urn: str, after_ms: int, own_freshness_urn: str
+    ) -> int | None:
         """Fetch assertion run events with timestamps and find any FAILURE after after_ms.
 
         Unlike Market Trend Analyst's trust gate (which only checks the latest
@@ -249,7 +260,7 @@ class DataHubOptimizationPublisher:
         """
         query = """
         query SearchDatasetAssertions($query: String!, $orFilters: [AndFilterInput!], $start: Int!, $count: Int!, $runEventsLimit: Int!) {
-            searchAcrossEntities(input: { query: $query, types: [ASSERTION], orFilters: $orFilters, start: $start, count: $count, searchFlags: { skipHighlighting: true } }) {
+            searchAcrossEntities(input: { query: $query, types: [ASSERTION], orFilters: $orFilters, start: $start, count: $count, searchFlags: { skipHighlighting: true, skipCache: true } }) {
                 total
                 searchResults {
                     entity {
@@ -283,6 +294,17 @@ class DataHubOptimizationPublisher:
 
             for sr in search_results:
                 entity = sr.get("entity", {})
+                entity_urn = str(entity.get("urn", ""))
+                # Order-freshness assertions are per-tenant but all attach to the
+                # same shared app_nwms_order dataset, so this scan sees every
+                # tenant's. Without this guard another tenant's routine freshness
+                # FAILURE would mark *our* SKUs stale. (The prefix also covers the
+                # legacy pre-tenant assertion URN.)
+                if (
+                    entity_urn.startswith(FRESHNESS_ASSERTION_URN_PREFIX)
+                    and entity_urn != own_freshness_urn
+                ):
+                    continue
                 run_events_wrapper = entity.get("runEvents", {}) or {}
                 events = run_events_wrapper.get("runEvents", []) or []
 

@@ -1,16 +1,33 @@
 """Seed a fresh tenant with everything Part 2 of the demo needs — "Reactive
 slotting" (Putaway Planner + Market Trend Analyst + Warehouse Optimization).
 
-This is deliberately a *substrate-only* seed: it writes warehouse geometry,
-products, 60 days of shipped-order history, a PO/GRN receipt, and confirmed
-physical placement — but it never writes `Product.demand_classification` or
-any DataHub tag/lineage directly. The Warehouse Optimization Agent's
-`check_staleness()` (`app/services/datahub_optimization_publisher.py`) skips
-any SKU without a real `UpstreamLineage` edge from `app_nwms_order` on its
-DataHub entity, and that edge is only ever written by a live Market Trend
-Analyst cycle — faking the tag in Postgres would make the SKU invisible to
-the optimizer. Run the real agent cycles during the demo; this script only
-sets the stage so their output is a foregone conclusion.
+It writes warehouse geometry, products, 60 days of shipped-order history, a
+PO/GRN receipt, and confirmed physical placement. It never writes
+`Product.demand_classification` or any DataHub tag/lineage *directly*: the
+Warehouse Optimization Agent's `check_staleness()`
+(`app/services/datahub_optimization_publisher.py`) skips any SKU without a real
+`UpstreamLineage` edge from `app_nwms_order` on its DataHub entity, and that
+edge is only ever written by a live Market Trend Analyst cycle — faking the tag
+in Postgres would make the SKU invisible to the optimizer.
+
+Order history is created in two phases so the tenant looks mid-life rather than
+brand new:
+
+- **Phase 1** seeds one SKU from each demand bucket (`PRE_ANALYZED_SKUS`) and then
+  invokes the *real* Market Trend Analyst cycle in-process. Those three come out
+  genuinely classified, with real tags, lineage and rationale documents. Since
+  they are the only SKUs with order history at that point, they are the only ones
+  eligible — no SKU scoping needed.
+- **Phase 2** seeds the remaining two, with no cycle call. They stay "not yet
+  analyzed" so the live demo run has real work left to do on stage.
+
+The freshness gate would block that phase-1 cycle (a fresh tenant has no recent
+orders), so one order dated *now* is created to pass it — and then backdated the
+moment the cycle finishes. By the time this script exits, every order across all
+five SKUs is historical and nothing sits inside the 6h freshness window; the
+final sanity check fails the run if that is ever untrue. Without the backdate the
+first live "Run Analysis" click would quietly succeed for up to six hours after
+seeding, instead of showing the declined state the demo opens on.
 
 SKUs use the `ANT-9xxx` range — distinct from the `WDG-1xxx` range used by
 `documentation/test-data/inventory_messy_upload.csv` /
@@ -49,9 +66,10 @@ import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.database import AsyncSessionLocal
+from app.services.datahub_trend_publisher import FRESHNESS_LOOKBACK
 from app.models import (
     Inventory,
     Order,
@@ -79,6 +97,7 @@ from app.services.app_nwms_product_service import ProductService
 from app.services.app_nwms_purchase_order_item_service import (
     PurchaseOrderItemService,
 )
+from app.services.app_nwms_order_service import ORDER_NUMBER_START
 from app.services.app_nwms_purchase_order_service import PurchaseOrderService
 from app.services.app_nwms_putaway_task_service import PutawayTaskService
 from app.services.app_nwms_warehouse_service import WarehouseService
@@ -88,6 +107,19 @@ from app.services.user_service import UserService
 
 NOW = datetime.now(timezone.utc).replace(tzinfo=None)
 
+# One SKU from each demand bucket gets a real agent classification during seeding,
+# so a judge opening the Demand Report sees a plausible mid-life system rather than
+# five rows of "not yet analyzed". The other two are held back deliberately: they
+# are what the live "Run Analysis" click has left to classify on stage.
+PRE_ANALYZED_SKUS = ["ANT-9001", "ANT-9003", "ANT-9005"]
+
+# The freshness gate blocks that seeding-time cycle unless an order exists inside
+# the 6h window, so one is created and then immediately backdated. 3 days lands it
+# inside ANT-9001's normal current window, indistinguishable from its other orders.
+FRESHNESS_TRIGGER_SKU = "ANT-9001"
+FRESHNESS_TRIGGER_QTY = 4
+FRESHNESS_TRIGGER_BACKDATE_DAYS = 3
+
 
 def rule(title: str) -> None:
     print(f"\n=== {title}")
@@ -95,6 +127,20 @@ def rule(title: str) -> None:
 
 def days_ago(n: float) -> datetime:
     return NOW - timedelta(days=n)
+
+
+def seed_order_number(counter: int) -> str:
+    """Order numbers in the app's own numeric scheme, not a "SEED-0001" label.
+
+    `OrderService._next_order_number()` computes the next number as
+    MAX(CAST(order_number AS BIGINT)) + 1 across the whole tenant. A
+    non-numeric order number left behind by this script makes that cast blow up,
+    so every subsequent order created through the API — including the one the
+    presenter creates live in Fulfillment to flip the freshness gate — fails with
+    a 500. Numbering from ORDER_NUMBER_START keeps the sequence continuous: the
+    first order created through the UI simply picks up where seeding left off.
+    """
+    return str(ORDER_NUMBER_START + counter - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -412,51 +458,161 @@ async def main() -> int:
         await db.commit()
         print("  done")
 
-        rule("ORDER HISTORY (60 days, status=shipped)")
+        # ------------------------------------------------------------------
+        # Order history, in two phases — see PRE_ANALYZED_SKUS above for why.
+        # ------------------------------------------------------------------
         order_counter = 0
-        for sp in SEED_PRODUCTS:
-            for age_days, qty in sp.prior_splits + sp.current_splits:
-                order_counter += 1
-                order = Order(
-                    tenant_guid=tenant_guid,
-                    warehouse_guid=warehouse.guid,
-                    order_number=f"SEED-{order_counter:04d}",
-                    channel="seed-demo",
-                    status="shipped",
-                    order_date=days_ago(age_days),
-                )
-                db.add(order)
-                await db.flush()
-                db.add(
-                    OrderItem(
+
+        async def add_order_history(skus: list[str]) -> None:
+            """Insert every historical order split for the given SKUs."""
+            nonlocal order_counter
+            for sp in SEED_PRODUCTS:
+                if sp.sku not in skus:
+                    continue
+                for age_days, qty in sp.prior_splits + sp.current_splits:
+                    order_counter += 1
+                    order = Order(
                         tenant_guid=tenant_guid,
-                        order_guid=order.guid,
-                        product_guid=products[sp.sku].guid,
-                        quantity_requested=qty,
-                        quantity_picked=qty,
+                        warehouse_guid=warehouse.guid,
+                        order_number=seed_order_number(order_counter),
+                        channel="seed-demo",
+                        status="shipped",
+                        order_date=days_ago(age_days),
                     )
-                )
+                    db.add(order)
+                    await db.flush()
+                    db.add(
+                        OrderItem(
+                            tenant_guid=tenant_guid,
+                            order_guid=order.guid,
+                            product_guid=products[sp.sku].guid,
+                            quantity_requested=qty,
+                            quantity_picked=qty,
+                        )
+                    )
+
+        rule(f"PHASE 1 — ORDER HISTORY for {', '.join(PRE_ANALYZED_SKUS)}")
+        await add_order_history(PRE_ANALYZED_SKUS)
+
+        # One order dated genuinely *now*, so this tenant's freshness assertion
+        # evaluates to SUCCESS and the phase-1 cycle below is allowed to proceed.
+        # It gets backdated again immediately afterwards — see PHASE 1 BACKDATE.
+        order_counter += 1
+        trigger_order = Order(
+            tenant_guid=tenant_guid,
+            warehouse_guid=warehouse.guid,
+            order_number=seed_order_number(order_counter),
+            channel="seed-demo",
+            status="shipped",
+            order_date=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+        db.add(trigger_order)
+        await db.flush()
+        db.add(
+            OrderItem(
+                tenant_guid=tenant_guid,
+                order_guid=trigger_order.guid,
+                product_guid=products[FRESHNESS_TRIGGER_SKU].guid,
+                quantity_requested=FRESHNESS_TRIGGER_QTY,
+                quantity_picked=FRESHNESS_TRIGGER_QTY,
+            )
+        )
         await db.commit()
-        print(f"  {order_counter} shipped orders across 5 SKUs")
+        print(f"  {order_counter} shipped orders across {len(PRE_ANALYZED_SKUS)} SKUs")
+        print(
+            f"  + 1 order dated now on {FRESHNESS_TRIGGER_SKU} "
+            "(temporary — passes the freshness gate for the cycle below)"
+        )
+
+        rule("PHASE 1 — REAL MARKET TREND ANALYST CYCLE")
+        print("  Running the actual agent (LLM + DataHub writes), not a simulation.")
+        print(f"  Only {', '.join(PRE_ANALYZED_SKUS)} have order history, so only they are eligible.")
+        try:
+            from app.agents.market_trend_analyst.run_cycle import run_cycle
+
+            cycle = await run_cycle(db=db, tenant_guid=tenant_guid)
+            print(f"  status           = {cycle.status}")
+            print(f"  eligible_count   = {cycle.eligible_count}")
+            print(f"  classified_count = {cycle.classified_count}")
+            for change in cycle.changes:
+                print(f"    {change['sku']:10s} -> {change['new_classification']}")
+            if cycle.status != "classified":
+                print("  ⚠ The cycle declined — the 3 SKUs will show as not-yet-analyzed.")
+                print(f"    trust_gate: {cycle.trust_gate}")
+            for err in cycle.errors:
+                print(f"  ⚠ {err}")
+        except Exception as exc:
+            # A missing LLM key or an unreachable DataHub must not cost the whole
+            # seed — the substrate is still valid, just with 5 unclassified SKUs
+            # instead of 2.
+            print(f"  ⚠ Cycle could not run: {type(exc).__name__}: {exc}")
+            print("    Seeding continues; all 5 SKUs will show as not-yet-analyzed.")
+
+        rule("PHASE 1 BACKDATE — restore the stale freshness state")
+        # Without this the freshness assertion keeps evaluating to SUCCESS for the
+        # next 6 hours, and a demo run soon after seeding would find the FIRST live
+        # "Run Analysis" click quietly succeeding instead of showing the declined
+        # state it is supposed to open on.
+        trigger_order.order_date = days_ago(FRESHNESS_TRIGGER_BACKDATE_DAYS)
+        await db.commit()
+        print(
+            f"  {trigger_order.order_number} moved to "
+            f"{FRESHNESS_TRIGGER_BACKDATE_DAYS}d ago "
+            f"(inside {FRESHNESS_TRIGGER_SKU}'s normal current window)"
+        )
+
+        remaining_skus = [sp.sku for sp in SEED_PRODUCTS if sp.sku not in PRE_ANALYZED_SKUS]
+        rule(f"PHASE 2 — ORDER HISTORY for {', '.join(remaining_skus)}")
+        # No cycle call: these stay "not yet analyzed" so the live demo run has
+        # something real left to classify in front of an audience.
+        before = order_counter
+        await add_order_history(remaining_skus)
+        await db.commit()
+        print(f"  {order_counter - before} shipped orders, left unanalyzed by design")
+
+        rule("FRESHNESS SANITY CHECK")
+        newest = await db.scalar(
+            select(func.max(Order.order_date)).where(Order.tenant_guid == tenant_guid)
+        )
+        age = datetime.now(timezone.utc).replace(tzinfo=None) - newest
+        print(f"  newest order_date = {newest.isoformat()}  ({age} ago)")
+        if age <= FRESHNESS_LOOKBACK:
+            print(
+                f"  ✗ An order still sits inside the {FRESHNESS_LOOKBACK} freshness "
+                "window — the first live 'Run Analysis' would PASS instead of declining."
+            )
+            return 1
+        print(
+            f"  ✓ Nothing within the {FRESHNESS_LOOKBACK} window — the first live "
+            "'Run Analysis' will decline, as the demo expects."
+        )
 
         rule("SUMMARY")
         for sp in SEED_PRODUCTS:
             prior_total = sum(q for _, q in sp.prior_splits)
             current_total = sum(q for _, q in sp.current_splits)
+            phase = "pre-analyzed" if sp.sku in PRE_ANALYZED_SKUS else "awaits live run"
             print(
                 f"  {sp.sku}  prior={prior_total:>3}  current={current_total:>3}  "
-                f"-> expect {sp.expected_trend:18s} @ {sp.placement_node}"
+                f"-> expect {sp.expected_trend:18s} @ {sp.placement_node}  [{phase}]"
             )
             print(f"           {sp.placement_reason}")
 
         rule("NEXT STEPS")
         print("  1. In the browser console on the app, run:")
         print(f"       localStorage.setItem('ant_wms_token', '{access_token}'); location.reload()")
-        print("  2. Run the Market Trend Analyst cycle for real — it needs to write the")
-        print("     DataHub lineage edge itself; this script does not fake it.")
-        print("  3. Run the Warehouse Optimization Agent cycle — expect 4 shuffle tasks")
+        print("  2. Demand Report already shows 3 classified SKUs and 2 not-yet-analyzed —")
+        print("     those 3 were classified by a real cycle above, tags and lineage included.")
+        print("  3. Click 'Run Analysis' live — it DECLINES. The tenant's own freshness")
+        print("     assertion is evaluated against Postgres on the spot and genuinely fails:")
+        print(f"     no order within the last {FRESHNESS_LOOKBACK}.")
+        print("  4. Create an order via Fulfillment's 'New Order' (any SKU, any quantity —")
+        print("     it only needs to exist; the assertion reads order_date, not status).")
+        print("  5. Click 'Run Analysis' again — the lazy check now reports SUCCESS and the")
+        print("     cycle classifies the remaining SKUs for real.")
+        print("  6. Run the Warehouse Optimization Agent cycle — expect 4 shuffle tasks")
         print("     (ANT-9001, ANT-9002, ANT-9003, ANT-9004) and ANT-9005 reported well-placed.")
-        print("  4. Upload the two messy CSVs (documentation/test-data/) into this same")
+        print("  7. Upload the two messy CSVs (documentation/test-data/) into this same")
         print("     tenant for the Part 1 pain-point beat — SKUs don't collide (WDG- vs ANT-9).")
 
     return 0

@@ -39,10 +39,12 @@ from app.models.app_nwms_order_item_model import OrderItem
 from app.models.app_nwms_product_model import Product
 from tests.fake_datahub import FakeDataHubClient
 from app.services.datahub_trend_publisher import (
+    FRESHNESS_LOOKBACK,
     DataHubTrendPublisher,
     DeclinePublishResult,
     TrendPublishResult,
     TrustGateResult,
+    tenant_freshness_assertion_urn,
 )
 from app.services.market_trend_analyst_service import (
     MarketTrendAnalystService,
@@ -80,8 +82,17 @@ class FakeTrendPublisher:
             {"urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,app_nwms_order_item,PROD)", "name": "app_nwms_order_item"},
         ]
 
-    def check_trust_gate(self, dataset_urns: list[str]) -> TrustGateResult:
-        self.trust_gate_calls.append(dataset_urns)
+    def check_trust_gate(
+        self,
+        dataset_urns: list[str],
+        tenant_guid=None,
+        latest_order_date=None,
+    ) -> TrustGateResult:
+        self.trust_gate_calls.append({
+            "dataset_urns": dataset_urns,
+            "tenant_guid": tenant_guid,
+            "latest_order_date": latest_order_date,
+        })
         return TrustGateResult(
             trusted=self._trusted,
             failing_assertions=self._failing_assertions,
@@ -314,6 +325,28 @@ class TestVelocityQuery:
         assert vel_map["SKU-A"].category == "Electronics"
         assert vel_map["SKU-B"].category == "Home Goods"
 
+    @pytest.mark.asyncio
+    async def test_latest_order_date_ignores_status(self, tenant_with_orders, db_session):
+        """The freshness input asks whether orders are still *arriving*, so a
+        pending order counts — the newest order here is the pending one at 2 days,
+        not the newest shipped one at 5. The live demo depends on this: a
+        just-created order flips the gate without being picked or shipped."""
+        data = tenant_with_orders
+        service = MarketTrendAnalystService(db_session)
+
+        latest = await service.latest_order_date(data["tenant_guid"])
+
+        assert latest is not None
+        age = datetime.now(timezone.utc).replace(tzinfo=None) - latest
+        assert timedelta(days=1) < age < timedelta(days=3)
+
+    @pytest.mark.asyncio
+    async def test_latest_order_date_none_for_empty_tenant(self, db_session):
+        """A tenant with no orders at all has no freshness to report."""
+        service = MarketTrendAnalystService(db_session)
+
+        assert await service.latest_order_date(uuid.uuid4()) is None
+
 
 # ---------------------------------------------------------------------------
 # 2. Trust gate tests
@@ -353,7 +386,7 @@ class TestTrustGate:
         """When all assertions pass, the gate reports trusted."""
         fake_client = FakeDataHubClient()
         fake_client._graph.graphql_response = _graphql_assertions_response([
-            {"urn": "urn:li:assertion:ant-wms-order-freshness", "latest_result": "SUCCESS"},
+            {"urn": "urn:li:assertion:some-other-check", "latest_result": "SUCCESS"},
         ])
         publisher = DataHubTrendPublisher(client=fake_client)
 
@@ -365,15 +398,16 @@ class TestTrustGate:
         assert len(fake_client._graph.graphql_calls) == 2
 
     def test_failing_assertion_untrusted(self):
-        """When any assertion's latest run is FAILURE, the gate reports untrusted
-        — this is the exact shape Log-2's bootstrapped freshness assertion takes,
-        verified against the live instance to confirm this parsing is correct."""
+        """When any non-freshness assertion's latest run is FAILURE, the gate
+        reports untrusted — a manually-added quality check on the order tables
+        still gates the cycle, exactly as it did before freshness went
+        per-tenant."""
         fake_client = FakeDataHubClient()
         fake_client._graph.graphql_response = _graphql_assertions_response([
             {
-                "urn": "urn:li:assertion:ant-wms-order-freshness",
-                "type": "FRESHNESS",
-                "description": "app_nwms_order must have received a new order within 6 hours.",
+                "urn": "urn:li:assertion:ant-wms-order-row-count",
+                "type": "VOLUME",
+                "description": "app_nwms_order must not shrink.",
                 "latest_result": "FAILURE",
             },
         ])
@@ -383,8 +417,8 @@ class TestTrustGate:
 
         assert gate.trusted is False
         assert len(gate.failing_assertions) == 1
-        assert gate.failing_assertions[0]["assertion_urn"] == "urn:li:assertion:ant-wms-order-freshness"
-        assert gate.failing_assertions[0]["type"] == "FRESHNESS"
+        assert gate.failing_assertions[0]["assertion_urn"] == "urn:li:assertion:ant-wms-order-row-count"
+        assert gate.failing_assertions[0]["type"] == "VOLUME"
 
     def test_no_run_events_is_trusted(self):
         """An assertion that exists but has never run has no FAILURE result, so
@@ -417,6 +451,182 @@ class TestTrustGate:
 
         assert gate.trusted is False
         assert len(gate.failing_assertions) == 1
+
+
+class TestLazyFreshness:
+    """The trust gate evaluates order freshness against Postgres, reports the
+    verdict to DataHub, then reads it back — no scheduler, no canned result."""
+
+    @staticmethod
+    def _naive_now():
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def test_recent_order_reports_success_and_is_trusted(self):
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+        tenant = uuid.uuid4()
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=tenant,
+            latest_order_date=self._naive_now() - timedelta(minutes=5),
+        )
+
+        assert gate.trusted is True
+        reported = fake_client._graph.reported_assertion_results
+        assert len(reported) == 1
+        assert reported[0]["type"] == "SUCCESS"
+        assert reported[0]["urn"] == tenant_freshness_assertion_urn(tenant)
+        # StringMapEntryInput list, not a flat map — the SDK rejects the latter.
+        assert all(set(p) == {"key", "value"} for p in reported[0]["properties"])
+
+    def test_stale_order_reports_failure_and_declines(self):
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+        tenant = uuid.uuid4()
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=tenant,
+            latest_order_date=self._naive_now() - (FRESHNESS_LOOKBACK + timedelta(hours=1)),
+        )
+
+        assert gate.trusted is False
+        assert fake_client._graph.reported_assertion_results[0]["type"] == "FAILURE"
+        assert gate.failing_assertions[0]["assertion_urn"] == tenant_freshness_assertion_urn(tenant)
+        assert gate.failing_assertions[0]["type"] == "FRESHNESS"
+
+    def test_tenant_with_no_orders_declines(self):
+        """A brand-new tenant has nothing to be fresh — that is a FAILURE, not a
+        silent pass. This is the state the demo's first 'Run Analysis' lands in."""
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"], tenant_guid=uuid.uuid4(), latest_order_date=None
+        )
+
+        assert gate.trusted is False
+        assert fake_client._graph.reported_assertion_results[0]["type"] == "FAILURE"
+
+    def test_another_tenants_failure_is_ignored(self):
+        """Assertions attach to the shared app_nwms_order dataset, so the scan
+        sees every tenant's freshness assertion. Only our own may gate us."""
+        other_tenant = uuid.uuid4()
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([
+            {
+                "urn": tenant_freshness_assertion_urn(other_tenant),
+                "type": "FRESHNESS",
+                "latest_result": "FAILURE",
+            },
+            # The pre-tenant global assertion, still sitting on a stale FAILURE in
+            # already-deployed instances. Must not gate anyone either.
+            {
+                "urn": "urn:li:assertion:ant-wms-order-freshness",
+                "type": "FRESHNESS",
+                "latest_result": "FAILURE",
+            },
+        ])
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=uuid.uuid4(),
+            latest_order_date=self._naive_now() - timedelta(minutes=1),
+        )
+
+        assert gate.trusted is True, gate.failing_assertions
+
+    def test_tz_aware_order_date_is_normalised(self):
+        """order_date is naive in Postgres but a caller may hand us an aware one;
+        comparing the two directly would raise rather than decline."""
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=uuid.uuid4(),
+            latest_order_date=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+
+        assert gate.trusted is True
+
+    def test_assertion_is_created_lazily_once(self):
+        """First check creates the assertion definition; the URN is deterministic
+        so a second check on a live instance would find it already there."""
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+        tenant = uuid.uuid4()
+
+        publisher.check_trust_gate(
+            ["urn:1"], tenant_guid=tenant, latest_order_date=self._naive_now()
+        )
+
+        emitted = [
+            m for m in fake_client.mcps
+            if m.entityUrn == tenant_freshness_assertion_urn(tenant)
+        ]
+        assert len(emitted) == 1
+        info = emitted[0].aspect
+        assert info.freshnessAssertion.entity.endswith("app_nwms_order,PROD)")
+        # 6h expressed as the FIXED_INTERVAL schedule DataHub stores.
+        assert info.freshnessAssertion.schedule.fixedInterval.multiple == 6 * 3600
+
+    def test_report_failure_is_fail_closed(self):
+        """If the result can't be recorded at all, decline — don't silently treat
+        an unreachable DataHub as evidence the data is fine."""
+
+        class BrokenGraph(FakeDataHubClient()._graph.__class__):
+            def report_assertion_result(self, *args, **kwargs):
+                raise ConnectionError("GMS unreachable")
+
+        fake_client = FakeDataHubClient()
+        fake_client._graph = BrokenGraph(fake_client)
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=uuid.uuid4(),
+            latest_order_date=self._naive_now(),  # fresh, but unrecordable
+        )
+
+        assert gate.trusted is False
+        assert "Could not evaluate order freshness" in gate.failing_assertions[0]["description"]
+
+    def test_read_back_lag_falls_back_to_computed_verdict(self):
+        """When the run-event index never surfaces the result we just wrote, the
+        gate uses the verdict it computed rather than the stale prior one."""
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        # Assertion reads always come back empty — as if the index never caught up.
+        fake_client._graph.assertion_response = {"assertion": None}
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(
+            ["urn:1"],
+            tenant_guid=uuid.uuid4(),
+            latest_order_date=self._naive_now() - timedelta(minutes=5),
+        )
+
+        assert gate.trusted is True
+
+    def test_omitting_tenant_guid_skips_freshness(self):
+        """Callers that predate per-tenant freshness still get the plain scan."""
+        fake_client = FakeDataHubClient()
+        fake_client._graph.graphql_response = _graphql_assertions_response([])
+        publisher = DataHubTrendPublisher(client=fake_client)
+
+        gate = publisher.check_trust_gate(["urn:1"])
+
+        assert gate.trusted is True
+        assert fake_client._graph.reported_assertion_results == []
 
 
 # ---------------------------------------------------------------------------

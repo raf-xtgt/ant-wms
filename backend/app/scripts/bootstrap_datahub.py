@@ -17,8 +17,11 @@ Phases (each independently idempotent, in dependency order):
     1E  tags                    7 tags with heatmap-matched colors
     2F  agent registry          4 agents in DataHub's native AI Agent Registry
     2G  data product            1 data product bundling all 12 datasets
-    2H  freshness assertion     1 assertion on app_nwms_order, left failing
     2I  documents               2 Institutional Knowledge documents
+
+The order-freshness assertion is deliberately absent here. It is per-tenant and
+created lazily by the Market Trend Analyst's trust gate the first time that tenant
+is checked — see app/services/datahub_trend_publisher.py.
 
 Source of truth for what gets created: ``documentation/agent_specifications.md``
 section 1 (bootstrap) and sections 2/4/5/6 (the four agents).
@@ -56,7 +59,6 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import IngestionAttributionWarning
 from datahub.metadata import schema_classes as models
 from datahub.metadata.urns import (
-    AssertionUrn,
     CorpUserUrn,
     DomainUrn,
     GlossaryNodeUrn,
@@ -105,7 +107,7 @@ warnings.filterwarnings("ignore", category=IngestionAttributionWarning)
 # PLATFORM, ENV, dataset_urn(), the domains, the ownership type and the five
 # actors are imported from app.agents.datahub_client above — they are shared with
 # the agents. What stays here is bootstrap-only: this script is the sole writer
-# of the glossary, tags, data product and assertion.
+# of the glossary, tags and data product.
 #
 # Every id below is hand-chosen and prefixed so a shared DataHub instance can
 # host Ant WMS alongside anything else without collisions.
@@ -122,7 +124,6 @@ TERM_PURCHASE_ORDER = GlossaryTermUrn("ant-wms-purchase-order")
 TERM_RECEIVING_VARIANCE = GlossaryTermUrn("ant-wms-receiving-variance")
 
 DATA_PRODUCT_URN = "urn:li:dataProduct:ant-wms"
-ORDER_FRESHNESS_ASSERTION_ID = "ant-wms-order-freshness"
 
 
 # ---------------------------------------------------------------------------
@@ -1330,105 +1331,6 @@ def create_data_product(client: DataHubClient, report: Reporter) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Phase 2H — deliberately failing freshness assertion
-# ---------------------------------------------------------------------------
-
-
-def create_freshness_assertion(client: DataHubClient, report: Reporter) -> None:
-    report.phase("PHASE 2H", "freshness assertion on app_nwms_order, left failing")
-
-    from datahub.api.entities.assertion.freshness_assertion import (
-        FixedIntervalFreshnessAssertion,
-    )
-
-    graph = client._graph
-    order_urn = str(dataset_urn("app_nwms_order"))
-    assertion_urn = str(AssertionUrn(ORDER_FRESHNESS_ASSERTION_ID))
-
-    # Passing an explicit id pins the URN. Without it the SDK derives a guid from
-    # (entity, type, id_raw), which is also deterministic — but a hand-chosen id
-    # is what the Market Trend Analyst's trust gate will look up by name.
-    assertion = FixedIntervalFreshnessAssertion(
-        type="freshness",
-        id=ORDER_FRESHNESS_ASSERTION_ID,
-        entity=order_urn,
-        # A 6-hour window against a demo dataset whose order_date values are days
-        # old: this assertion is stale by construction, not by accident.
-        lookback_interval="6h",
-        last_modified_field="order_date",
-        description=(
-            "app_nwms_order must have received a new order within the last 6 hours. "
-            "The Market Trend Analyst checks this assertion before trusting the sales "
-            "velocity it computes from this table; a failing result means the cycle is "
-            "marked low-confidence rather than proceeding as though the data were fine."
-        ),
-    )
-
-    existed = graph.exists(assertion_urn)
-    graph.emit_mcp(
-        MetadataChangeProposalWrapper(
-            entityUrn=assertion_urn,
-            aspect=assertion.get_assertion_info_aspect(),
-        )
-    )
-    report.upserted(existed, "assertion", ORDER_FRESHNESS_ASSERTION_ID, "6h freshness")
-
-    # The failing *result* lives in assertionRunEvent, a timeseries aspect —
-    # emitting it blindly on every run would append a new datapoint each time.
-    # So check for an existing result first and leave it alone if there is one.
-    if _has_assertion_result(client, assertion_urn):
-        report.skipped_entity(
-            "assertion result",
-            ORDER_FRESHNESS_ASSERTION_ID,
-            "already has a recorded result, left untouched",
-        )
-        return
-
-    now = int(time.time() * 1000)
-    graph.emit_mcp(
-        MetadataChangeProposalWrapper(
-            entityUrn=assertion_urn,
-            aspect=models.AssertionRunEventClass(
-                timestampMillis=now,
-                runId=f"{ORDER_FRESHNESS_ASSERTION_ID}-bootstrap-seed",
-                messageId=f"{ORDER_FRESHNESS_ASSERTION_ID}-bootstrap-seed",
-                asserteeUrn=order_urn,
-                assertionUrn=assertion_urn,
-                status=models.AssertionRunStatusClass.COMPLETE,
-                result=models.AssertionResultClass(
-                    type=models.AssertionResultTypeClass.FAILURE,
-                    nativeResults={
-                        "reason": "no new orders within the 6h freshness window",
-                        "seeded_by": "app.scripts.bootstrap_datahub",
-                    },
-                ),
-            ),
-        )
-    )
-    report.created_entity(
-        "assertion result",
-        ORDER_FRESHNESS_ASSERTION_ID,
-        "FAILURE — the trust gate now has something real to fail against",
-    )
-
-
-def _has_assertion_result(client: DataHubClient, assertion_urn: str) -> bool:
-    """True if this assertion already has at least one recorded run event."""
-    try:
-        existing = client._graph.get_timeseries_values(
-            entity_urn=assertion_urn,
-            aspect_type=models.AssertionRunEventClass,
-            filter={},
-            limit=1,
-        )
-    except Exception:
-        # A query failure is not evidence of absence, but re-seeding one extra
-        # run event is harmless next to crashing the bootstrap.
-        return False
-    return bool(existing)
-
-
-# ---------------------------------------------------------------------------
 # Phase 2I — Institutional Knowledge documents
 # ---------------------------------------------------------------------------
 
@@ -1568,7 +1470,6 @@ PHASES: list[tuple[str, object]] = [
     ("1E", create_tags),
     ("2F", register_agents),
     ("2G", create_data_product),
-    ("2H", create_freshness_assertion),
     ("2I", attach_documents),
 ]
 

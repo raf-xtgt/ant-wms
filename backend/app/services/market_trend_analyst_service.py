@@ -167,6 +167,24 @@ class MarketTrendAnalystService:
         ]
 
     # ------------------------------------------------------------------
+    # Step 2 (Postgres side): Freshness input for the trust gate
+    # ------------------------------------------------------------------
+
+    async def latest_order_date(self, tenant_guid: uuid.UUID) -> Optional[datetime]:
+        """The newest order_date this tenant has, or None if it has no orders.
+
+        Deliberately unfiltered by status: the freshness assertion asks whether
+        orders are still *arriving*, which a pending order answers just as well as
+        a shipped one. (The live demo leans on this — a brand-new order placed via
+        Fulfillment flips the gate without needing to be picked or shipped.)
+        """
+        stmt = select(func.max(Order.order_date)).where(
+            Order.tenant_guid == tenant_guid
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    # ------------------------------------------------------------------
     # Step 4 (Postgres side): Update product demand columns
     # ------------------------------------------------------------------
 

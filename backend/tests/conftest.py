@@ -58,6 +58,12 @@ def fake_datahub(monkeypatch):
     monkeypatch.setattr(
         "app.services.datahub_grn_import_publisher.build_client", lambda: client
     )
+    # The trust gate polls DataHub for the freshness result it just wrote, to ride
+    # out the run-event index's refresh lag. The fake answers instantly, so the
+    # sleep between attempts is pure test latency.
+    monkeypatch.setattr(
+        "app.services.datahub_trend_publisher._FRESHNESS_POLL_DELAY_S", 0
+    )
     return client
 
 

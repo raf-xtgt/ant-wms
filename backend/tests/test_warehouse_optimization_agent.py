@@ -57,6 +57,7 @@ from app.services.datahub_optimization_publisher import (
     OptimizationPublishResult,
     StalenessResult,
 )
+from app.services.datahub_trend_publisher import tenant_freshness_assertion_urn
 from app.services.warehouse_optimization_service import compute_priority
 from datahub.metadata.schema_classes import UpstreamLineageClass
 from tests.fake_datahub import FakeDataHubClient
@@ -77,10 +78,16 @@ def _make_lineage_aspect(timestamp_ms: int):
     return SimpleNamespace(upstreams=[upstream_entry])
 
 
-def _make_graphql_assertion_response(events: list[dict]) -> dict:
+def _make_graphql_assertion_response(
+    events: list[dict], tenant_guid="test-tenant", assertion_urn: str | None = None
+) -> dict:
     """Build a canned execute_graphql() response with timestamped run events.
 
     Each event: {"type": "SUCCESS"|"FAILURE", "timestampMillis": int}
+
+    Freshness assertions are per-tenant, so the URN defaults to the one belonging
+    to `tenant_guid` — an assertion attached to another tenant is deliberately
+    invisible to this agent (see test_other_tenants_freshness_failure_ignored).
     """
     run_events = [
         {"timestampMillis": e["timestampMillis"], "result": {"type": e["type"]}}
@@ -92,7 +99,7 @@ def _make_graphql_assertion_response(events: list[dict]) -> dict:
             "searchResults": [
                 {
                     "entity": {
-                        "urn": "urn:li:assertion:ant-wms-order-freshness",
+                        "urn": assertion_urn or tenant_freshness_assertion_urn(tenant_guid),
                         "info": {"type": "FRESHNESS", "description": "test assertion"},
                         "runEvents": {"runEvents": run_events},
                     }
@@ -160,6 +167,60 @@ class TestStalenessCheck:
 
         assert result.stale is True
         assert result.lineage_timestamp_ms == 1000
+        assert result.assertion_failure_after_ms == 1500
+
+    def test_other_tenants_freshness_failure_ignored(self):
+        """Freshness assertions are per-tenant but all attach to the shared
+        app_nwms_order dataset, so this scan sees every tenant's. A neighbour's
+        routine FAILURE must not mark our SKU stale."""
+        fake_client = FakeDataHubClient()
+        sku_urn = "urn:li:dataset:(urn:li:dataPlatform:ant-wms-sku,test-tenant.SKU-A,PROD)"
+
+        fake_client._graph.aspect_responses[(sku_urn, UpstreamLineageClass)] = _make_lineage_aspect(1000)
+        fake_client._graph.graphql_response = _make_graphql_assertion_response(
+            [{"type": "FAILURE", "timestampMillis": 1500}],
+            tenant_guid="some-other-tenant",
+        )
+
+        publisher = DataHubOptimizationPublisher(client=fake_client)
+        result = publisher.check_staleness("test-tenant", "SKU-A")
+
+        assert result.stale is False
+        assert result.assertion_failure_after_ms is None
+
+    def test_legacy_global_assertion_ignored(self):
+        """The pre-tenant global freshness assertion still sits on a stale FAILURE
+        in already-deployed instances. It belongs to no tenant, so it gates none."""
+        fake_client = FakeDataHubClient()
+        sku_urn = "urn:li:dataset:(urn:li:dataPlatform:ant-wms-sku,test-tenant.SKU-A,PROD)"
+
+        fake_client._graph.aspect_responses[(sku_urn, UpstreamLineageClass)] = _make_lineage_aspect(1000)
+        fake_client._graph.graphql_response = _make_graphql_assertion_response(
+            [{"type": "FAILURE", "timestampMillis": 1500}],
+            assertion_urn="urn:li:assertion:ant-wms-order-freshness",
+        )
+
+        publisher = DataHubOptimizationPublisher(client=fake_client)
+        result = publisher.check_staleness("test-tenant", "SKU-A")
+
+        assert result.stale is False
+
+    def test_non_freshness_assertion_still_marks_stale(self):
+        """The tenant filter is scoped to freshness URNs only — any other failing
+        assertion on the order tables still counts against every tenant."""
+        fake_client = FakeDataHubClient()
+        sku_urn = "urn:li:dataset:(urn:li:dataPlatform:ant-wms-sku,test-tenant.SKU-A,PROD)"
+
+        fake_client._graph.aspect_responses[(sku_urn, UpstreamLineageClass)] = _make_lineage_aspect(1000)
+        fake_client._graph.graphql_response = _make_graphql_assertion_response(
+            [{"type": "FAILURE", "timestampMillis": 1500}],
+            assertion_urn="urn:li:assertion:ant-wms-order-row-count",
+        )
+
+        publisher = DataHubOptimizationPublisher(client=fake_client)
+        result = publisher.check_staleness("test-tenant", "SKU-A")
+
+        assert result.stale is True
         assert result.assertion_failure_after_ms == 1500
 
     def test_failure_before_classification_is_ok(self):
@@ -552,9 +613,10 @@ class TestFullCycleIntegration:
             int((now - timedelta(hours=1)).timestamp() * 1000)
         )
         # No assertion failures
-        fake_datahub._graph.graphql_response = _make_graphql_assertion_response([
-            {"type": "SUCCESS", "timestampMillis": int(now.timestamp() * 1000)},
-        ])
+        fake_datahub._graph.graphql_response = _make_graphql_assertion_response(
+            [{"type": "SUCCESS", "timestampMillis": int(now.timestamp() * 1000)}],
+            tenant_guid=tenant_guid,
+        )
         # No existing reslot-candidate tag
         fake_datahub._graph.tags_responses[sku_urn] = _make_tags_with_demand("trending-up")
 
@@ -689,10 +751,13 @@ class TestFullCycleIntegration:
         fake_datahub._graph.aspect_responses[(sku_urn, UpstreamLineageClass)] = (
             _make_lineage_aspect(1000)
         )
-        fake_datahub._graph.graphql_response = _make_graphql_assertion_response([
-            {"type": "FAILURE", "timestampMillis": 1500},
-            {"type": "SUCCESS", "timestampMillis": 500},
-        ])
+        fake_datahub._graph.graphql_response = _make_graphql_assertion_response(
+            [
+                {"type": "FAILURE", "timestampMillis": 1500},
+                {"type": "SUCCESS", "timestampMillis": 500},
+            ],
+            tenant_guid=tenant_guid,
+        )
 
         with patch(
             "app.agents.warehouse_optimization.narrate_reslot.generate_rationale",

@@ -8,14 +8,25 @@ Run from the backend directory::
 
 What it proves (agent_specifications.md §5, "Definition of done"):
 
-  Scenario 1 (as-is): The freshness assertion on app_nwms_order is already FAILING
-  per Log-2. Run the agent → it declines, zero tags changed, decline-document is
-  real and inspectable in DataHub.
+  Scenario 1: A brand-new tenant has no order inside the 6h freshness window, so
+  the trust gate creates that tenant's own assertion, evaluates it against
+  Postgres, records a real FAILURE, and declines — zero tags changed,
+  decline-document real and inspectable in DataHub. Nothing is planted: the
+  FAILURE is computed from the tenant's actual (empty) order table.
 
-  Scenario 2: Report a PASSING result on that assertion, create a product with
-  shipped-order sales velocity, run the agent again → it DOES classify this time,
-  with a real tag visible on the SKU's DataHub entity, a real rationale document,
-  and the Postgres columns updated.
+  Scenario 2: Create a product with shipped-order sales velocity. The order's
+  order_date is *now*, so the very same check flips to SUCCESS on its own and the
+  agent classifies — real tag on the SKU's DataHub entity, real rationale
+  document, Postgres columns updated. The assertion result is never reported by
+  hand anywhere in this script.
+
+  Scenario 3: Tenant isolation. A second, fresh tenant still declines while
+  tenant A's identical check passes, proving one tenant's order activity cannot
+  make another trust stale data — even though both assertions attach to the same
+  shared app_nwms_order dataset.
+
+  Scenario 4: Read the run-event history back off tenant A's assertion, showing
+  the FAILURE → SUCCESS transition as real recorded history.
 """
 
 from __future__ import annotations
@@ -24,13 +35,13 @@ import asyncio
 import logging
 import os
 import sys
-import time
 import uuid
 
 from httpx import ASGITransport, AsyncClient
 
-from app.agents.datahub_client import build_client, dataset_urn, sku_dataset_urn
+from app.agents.datahub_client import build_client, sku_dataset_urn
 from app.config import settings
+from app.services.datahub_trend_publisher import tenant_freshness_assertion_urn
 
 
 def rule(text: str = "") -> None:
@@ -41,16 +52,36 @@ def rule(text: str = "") -> None:
         print("=" * 78)
 
 
-def _report_assertion_passing(graph, assertion_urn: str, assertee_urn: str) -> None:
-    """Report a SUCCESS result on an assertion via the GraphQL mutation."""
-    now_ms = int(time.time() * 1000)
-    result = graph.report_assertion_result(
-        urn=assertion_urn,
-        timestamp_millis=now_ms,
-        type="SUCCESS",
-        properties=[{"key": "reason", "value": "verify script — marking as passing for test"}],
-    )
-    print(f"  report_assertion_result → {result}")
+def _assertion_run_events(graph, assertion_urn: str, limit: int = 10) -> list[dict]:
+    """Read an assertion's recorded run events, newest first."""
+    query = """
+    query AssertionHistory($urn: String!, $limit: Int!) {
+        assertion(urn: $urn) {
+            urn
+            runEvents(status: COMPLETE, limit: $limit) {
+                runEvents { timestampMillis result { type } }
+            }
+        }
+    }
+    """
+    raw = graph.execute_graphql(query=query, variables={"urn": assertion_urn, "limit": limit})
+    assertion = (raw or {}).get("assertion") or {}
+    return ((assertion.get("runEvents") or {}).get("runEvents")) or []
+
+
+def _failing_freshness_urns(result: dict) -> list[str]:
+    """The assertion URNs the trust gate reported as failing."""
+    return [a["assertion_urn"] for a in result["trust_gate"]["failing_assertions"]]
+
+
+async def _setup_tenant(client, label: str) -> tuple[str, dict]:
+    setup = await client.post("/auth/setup-test-tenant", timeout=30.0)
+    setup.raise_for_status()
+    data = setup.json()
+    tenant_guid = data["tenant"]["guid"]
+    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    print(f"  {label}: {tenant_guid}")
+    return tenant_guid, headers
 
 
 async def main() -> int:
@@ -72,20 +103,17 @@ async def main() -> int:
     ) as client:
 
         # ==================================================================
-        # SCENARIO 1 — Trust gate FAILS (assertion is already FAILING per Log-2)
+        # SCENARIO 1 — Fresh tenant has no recent orders → real FAILURE
         # ==================================================================
-        rule("SCENARIO 1 — Trust gate declining (assertion already FAILING)")
+        rule("SCENARIO 1 — Trust gate declining (freshness evaluated live)")
 
-        # Setup tenant
-        setup = await client.post("/auth/setup-test-tenant", timeout=30.0)
-        setup.raise_for_status()
-        setup_data = setup.json()
-        token = setup_data["access_token"]
-        tenant_guid = setup_data["tenant"]["guid"]
-        headers = {"Authorization": f"Bearer {token}"}
-        print(f"  Tenant: {tenant_guid}")
+        tenant_guid, headers = await _setup_tenant(client, "Tenant A")
+        assertion_urn = tenant_freshness_assertion_urn(tenant_guid)
+        print(f"  Expected assertion: {assertion_urn}")
 
-        # Run the agent — should decline
+        # Nothing is planted first — this tenant simply has no orders, so the
+        # lazy check inside check_trust_gate() must create the assertion, compute
+        # FAILURE from Postgres, record it, and read it back.
         print("\n  Running Market Trend Analyst (expecting decline)...")
         resp = await client.post(
             "/api/nwms/agents/market-trend-analyst/run",
@@ -105,6 +133,19 @@ async def main() -> int:
         assert result["classified_count"] == 0
         print("\n  ✓ Agent correctly declined — zero tags changed")
 
+        # The decline must be attributable to *this tenant's* assertion, not to a
+        # canned global one — that's the whole point of going per-tenant.
+        assert assertion_urn in _failing_freshness_urns(result), (
+            f"Expected {assertion_urn} among the failing assertions, "
+            f"got {_failing_freshness_urns(result)}"
+        )
+        print(f"  ✓ Failure is attributed to this tenant's own assertion")
+
+        events = _assertion_run_events(dh_client._graph, assertion_urn)
+        assert events, "The assertion should carry a recorded run event by now"
+        assert events[0]["result"]["type"] == "FAILURE", events[0]
+        print(f"  ✓ Latest recorded run event on the assertion: FAILURE")
+
         # Check the decline document in DataHub
         if result.get("datahub_decline"):
             decline_doc = result["datahub_decline"]
@@ -115,19 +156,12 @@ async def main() -> int:
                 print(f"  ⚠ Decline document write failed: {decline_doc.get('error')}")
 
         # ==================================================================
-        # SCENARIO 2 — Report PASSING, create velocity, run again
+        # SCENARIO 2 — A real order flips the same check to SUCCESS
         # ==================================================================
         rule("SCENARIO 2 — Trust gate passing, real classification")
-
-        # Step 2a: Report the assertion as PASSING
-        print("\n  Reporting freshness assertion as PASSING...")
-        assertion_urn = "urn:li:assertion:ant-wms-order-freshness"
-        order_dataset_urn = str(dataset_urn("app_nwms_order"))
-        _report_assertion_passing(dh_client._graph, assertion_urn, order_dataset_urn)
-        print("  ✓ Assertion reported as SUCCESS")
-
-        # Give DataHub a moment to index
-        await asyncio.sleep(2)
+        print("  No assertion result is reported by hand here. The order created")
+        print("  below is dated now, so the next check computes SUCCESS on its own —")
+        print("  exactly what the live demo's 'create an order' beat relies on.")
 
         # Step 2b: Create a warehouse + product + shipped orders
         print("\n  Creating test data (warehouse, product, shipped orders)...")
@@ -298,15 +332,99 @@ async def main() -> int:
         except Exception as exc:
             print(f"  ⚠ Could not read tags from DataHub: {exc}")
 
+        # Immediately re-run. The gate reports a fresh result and reads it back
+        # in the same request, so this is the read-after-write race the poll loop
+        # exists to survive — if it were broken, this run would read the stale
+        # FAILURE from scenario 1 and decline.
+        print("\n  Re-running immediately (read-after-write race check)...")
+        resp3 = await client.post(
+            "/api/nwms/agents/market-trend-analyst/run",
+            headers=headers,
+            timeout=120.0,
+        )
+        resp3.raise_for_status()
+        result3 = resp3.json()
+        assert result3["trust_gate"]["trusted"] is True, (
+            "Back-to-back run read a stale result — the poll loop is not holding: "
+            f"{result3['trust_gate']}"
+        )
+        print("  ✓ Back-to-back run still reads SUCCESS — no index-lag flap")
+
+        # ==================================================================
+        # SCENARIO 3 — Tenant isolation
+        # ==================================================================
+        rule("SCENARIO 3 — Tenant isolation")
+        print("  Tenant A's freshness assertion now reads SUCCESS. Both tenants'")
+        print("  assertions attach to the SAME app_nwms_order dataset, so if the gate")
+        print("  were dataset-scoped rather than tenant-scoped, tenant B would inherit")
+        print("  A's freshness and trust data it has no business trusting.")
+
+        tenant_b_guid, headers_b = await _setup_tenant(client, "\n  Tenant B")
+        assertion_urn_b = tenant_freshness_assertion_urn(tenant_b_guid)
+
+        resp_b = await client.post(
+            "/api/nwms/agents/market-trend-analyst/run",
+            headers=headers_b,
+            timeout=60.0,
+        )
+        resp_b.raise_for_status()
+        result_b = resp_b.json()
+
+        print(f"  Tenant B status: {result_b['status']}")
+        print(f"  Tenant B failing assertions: {_failing_freshness_urns(result_b)}")
+
+        assert result_b["status"] == "declined", (
+            f"Tenant B should still decline; got '{result_b['status']}' — "
+            "tenant A's freshness leaked across"
+        )
+        assert assertion_urn_b in _failing_freshness_urns(result_b)
+        assert assertion_urn not in _failing_freshness_urns(result_b), (
+            "Tenant A's assertion appeared in tenant B's gate result"
+        )
+        print("  ✓ Tenant B declined independently — no cross-tenant leakage")
+
+        # And tenant A is still fine, i.e. B's FAILURE didn't leak the other way.
+        resp_a2 = await client.post(
+            "/api/nwms/agents/market-trend-analyst/run",
+            headers=headers,
+            timeout=120.0,
+        )
+        resp_a2.raise_for_status()
+        assert resp_a2.json()["trust_gate"]["trusted"] is True, (
+            "Tenant B's FAILURE leaked into tenant A"
+        )
+        print("  ✓ Tenant A still trusted — isolation holds in both directions")
+
+        # ==================================================================
+        # SCENARIO 4 — The result history is real
+        # ==================================================================
+        rule("SCENARIO 4 — Recorded run-event history")
+
+        history = _assertion_run_events(dh_client._graph, assertion_urn)
+        print(f"  {assertion_urn}")
+        for event in history[:6]:
+            print(f"    {event['timestampMillis']}  {event['result']['type']}")
+
+        types = [e["result"]["type"] for e in history]
+        assert types and types[0] == "SUCCESS", f"Newest should be SUCCESS, got {types}"
+        assert "FAILURE" in types, (
+            "Expected scenario 1's FAILURE to still be in this assertion's history — "
+            f"got {types}"
+        )
+        print("  ✓ FAILURE → SUCCESS is real recorded history, not a canned value")
+
         # ==================================================================
         # SUMMARY
         # ==================================================================
         rule("VERIFICATION COMPLETE")
-        print("  Scenario 1: Agent declined when assertion FAILING ✓")
-        print("  Scenario 2: Agent classified when assertion PASSING ✓")
+        print("  Scenario 1: Fresh tenant declined on a live-computed FAILURE ✓")
+        print("  Scenario 2: A real order flipped the same check to SUCCESS ✓")
         print("    - Real tag on SKU entity in DataHub")
         print("    - Real rationale document in DataHub")
         print("    - Postgres demand columns updated")
+        print("    - Back-to-back re-run survived the read-after-write race")
+        print("  Scenario 3: Two tenants' freshness states stayed independent ✓")
+        print("  Scenario 4: The assertion carries real FAILURE → SUCCESS history ✓")
         print()
         return 0
 

@@ -23,7 +23,7 @@ What it proves (agent_specifications.md §6, "Definition of done"):
   about how GMS traverses a job with no outlets, not about our own code, and the
   fake client cannot falsify it.
 
-  Cleanup: Resets the assertion to FAILING (matching Log-2's bootstrap invariant).
+  Cleanup: Resets this tenant's freshness assertion to FAILING.
 """
 
 from __future__ import annotations
@@ -407,13 +407,17 @@ async def main() -> int:
         from app.services.datahub_trend_publisher import DataHubTrendPublisher
 
         trend_publisher = DataHubTrendPublisher(client=dh_client)
-        assertion_urn = "urn:li:assertion:ant-wms-order-freshness"
+        # Freshness assertions are per-tenant and created lazily on first check,
+        # so this script creates its own rather than depending on a bootstrapped
+        # global one (bootstrap no longer creates any).
+        assertion_urn = trend_publisher.ensure_tenant_freshness_assertion(tenant_guid)
         order_urn = str(dataset_urn("app_nwms_order"))
+        print(f"  Freshness assertion for this tenant: {assertion_urn}")
 
-        # Sequencing matters: a single shared assertion on app_nwms_order covers
-        # both SKUs (assertions are per-dataset, not per-SKU), so "one trusted,
-        # one stale" only works if the failure is sandwiched between the two
-        # classifications — stale SKU classified BEFORE the failure, trusted
+        # Sequencing matters: this tenant's single assertion on app_nwms_order
+        # covers both SKUs (assertions are per-dataset, not per-SKU), so "one
+        # trusted, one stale" only works if the failure is sandwiched between the
+        # two classifications — stale SKU classified BEFORE the failure, trusted
         # SKU classified AFTER it.
 
         # 1. Classify the STALE product first.
@@ -553,16 +557,19 @@ async def main() -> int:
             provenance_ok = False
 
         # ==================================================================
-        # CLEANUP — reset assertion to FAILING (Log-2 invariant)
+        # CLEANUP — reset assertion to FAILING
         # ==================================================================
         rule("CLEANUP")
-        print("  Resetting assertion to FAILING (bootstrap invariant)...")
+        # This tenant is scratch, so the reset is tidiness rather than a shared
+        # invariant — the trust gate recomputes freshness from Postgres on every
+        # run now, and no other tenant reads this assertion.
+        print("  Resetting this tenant's assertion to FAILING...")
         try:
             dh_client._graph.report_assertion_result(
                 urn=assertion_urn,
                 timestamp_millis=int(time.time() * 1000),
                 type="FAILURE",
-                properties=[{"key": "reason", "value": "verify script cleanup — restoring bootstrap invariant"}],
+                properties=[{"key": "reason", "value": "verify script cleanup"}],
             )
             print("  ✓ Assertion reset to FAILING")
         except Exception as exc:

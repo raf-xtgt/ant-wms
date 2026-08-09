@@ -56,6 +56,14 @@ class FakeGraph:
         self.search_results_response: dict[str, Any] = {"entities": []}
         self.graphql_calls: list[dict] = []
         self.search_calls: list[dict] = []
+        # The trust gate issues two *different* queries: a searchAcrossEntities
+        # scan over a dataset's assertions, and a direct assertion(urn:) lookup
+        # for the tenant's own freshness assertion. graphql_response serves the
+        # former; set this to serve the latter. When left None, the direct lookup
+        # is answered from reported_assertion_results, so tests that only care
+        # about "what did we report" don't have to hand-build a response.
+        self.assertion_response: dict[str, Any] | None = None
+        self.reported_assertion_results: list[dict] = []
         # Configurable per-URN aspect responses for get_aspect().
         # Key: (entity_urn, aspect_type) or just entity_urn for tags.
         self.aspect_responses: dict[tuple[str, str], Any] = {}
@@ -70,7 +78,55 @@ class FakeGraph:
 
     def execute_graphql(self, query: str, variables: Any = None, **kwargs: Any) -> dict:
         self.graphql_calls.append({"query": query, "variables": variables})
+        if "assertion(urn:" in query:
+            if self.assertion_response is not None:
+                return self.assertion_response
+            return self._assertion_response_from_reports(
+                (variables or {}).get("urn", "")
+            )
         return self.graphql_response
+
+    def _assertion_response_from_reports(self, urn: str) -> dict:
+        """Echo back the newest result reported for `urn`, as GMS would.
+
+        Mirrors the real read-after-write: reporting SUCCESS and then reading the
+        assertion should show SUCCESS, so the poll loop terminates on the first
+        attempt instead of exhausting its retries in every test.
+        """
+        matching = [r for r in self.reported_assertion_results if r["urn"] == urn]
+        if not matching:
+            return {"assertion": None}
+        newest = matching[-1]
+        return {
+            "assertion": {
+                "urn": urn,
+                "info": {"type": "FRESHNESS", "description": None},
+                "runEvents": {
+                    "runEvents": [
+                        {
+                            "timestampMillis": newest["timestamp_millis"],
+                            "result": {"type": newest["type"]},
+                        }
+                    ]
+                },
+            }
+        }
+
+    def report_assertion_result(
+        self,
+        urn: str,
+        timestamp_millis: int,
+        type: str,
+        properties: Any = None,
+        **kwargs: Any,
+    ) -> bool:
+        self.reported_assertion_results.append({
+            "urn": urn,
+            "timestamp_millis": timestamp_millis,
+            "type": type,
+            "properties": properties,
+        })
+        return True
 
     def get_search_results(self, start: int = 0, count: int = 1, entity: str = "dataset") -> dict:
         self.search_calls.append({"start": start, "count": count, "entity": entity})
