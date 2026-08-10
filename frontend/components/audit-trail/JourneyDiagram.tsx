@@ -108,20 +108,66 @@ function CardHeader({
   )
 }
 
+/** Stages whose detail is an AI agent's rationale — long enough to need expanding. */
+const EXPANDABLE_STAGES: AuditTrailEvent["stage"][] = ["classified", "reslot"]
+
 function SingleCard({ event }: { event: AuditTrailEvent }) {
+  const [expanded, setExpanded] = useState(false)
   const reached = event.timestamp !== null
+  const expandable = EXPANDABLE_STAGES.includes(event.stage) && Boolean(event.detail)
+
   return (
     <div className="flex w-52 shrink-0 flex-col gap-2">
       {event.agent && <AgentBadge agent={event.agent} />}
       <CardShell reached={reached}>
-        <CardHeader event={event} />
-        <p className="text-sm leading-snug font-medium text-foreground">{event.label}</p>
-        {event.detail && (
-          <p className="line-clamp-2 text-xs text-muted-foreground">{event.detail}</p>
+        {expandable ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="flex items-start justify-between gap-2 text-left"
+          >
+            <div className="flex flex-col gap-1.5">
+              <CardHeader event={event} />
+              <p className="text-sm leading-snug font-medium text-foreground">{event.label}</p>
+              <p
+                className={cn(
+                  "text-xs text-muted-foreground",
+                  !expanded && "line-clamp-2",
+                )}
+              >
+                {event.detail}
+              </p>
+              {!expanded && (
+                <p className="text-[11px] text-muted-foreground">
+                  {reached ? formatRelative(event.timestamp) : "Not reached yet"}
+                </p>
+              )}
+            </div>
+            <ChevronDown
+              className={cn(
+                "mt-1 size-3.5 shrink-0 text-muted-foreground transition-transform",
+                expanded && "rotate-180",
+              )}
+            />
+          </button>
+        ) : (
+          <>
+            <CardHeader event={event} />
+            <p className="text-sm leading-snug font-medium text-foreground">{event.label}</p>
+            {event.detail && (
+              <p className="line-clamp-2 text-xs text-muted-foreground">{event.detail}</p>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              {reached ? formatRelative(event.timestamp) : "Not reached yet"}
+            </p>
+          </>
         )}
-        <p className="text-[11px] text-muted-foreground">
-          {reached ? formatRelative(event.timestamp) : "Not reached yet"}
-        </p>
+
+        {expandable && expanded && (
+          <p className="border-t border-border pt-2 text-[11px] text-muted-foreground">
+            {reached ? formatRelative(event.timestamp) : "Not reached yet"}
+          </p>
+        )}
       </CardShell>
     </div>
   )
