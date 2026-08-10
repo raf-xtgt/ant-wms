@@ -110,17 +110,23 @@ function DeclinedBanner({ result }: { result: MarketTrendCycleResponse }) {
       </p>
 
       <p className="mt-2 text-sm text-amber-700/90 dark:text-amber-300/90">
-        Market Trend Analyst checked{" "}
+        Market Trend Analyst Agent found no new sales recorded recently and has marked the
+        current data as stale — rather than risk an out-of-date verdict, it declined to
+        reclassify anything this cycle.
+      </p>
+
+      <p className="mt-2 text-xs text-amber-700/70 dark:text-amber-300/70">
+        It checked{" "}
         <span className="font-medium">
           {datasets.length > 0 ? datasets.join(", ") : "its source datasets"}
         </span>{" "}
-        in DataHub before analyzing — a freshness assertion is currently FAILING:
+        in DataHub before deciding — the freshness assertion is currently failing:
       </p>
 
       {descriptions.length > 0 && (
-        <ul className="mt-2 space-y-1 pl-4">
+        <ul className="mt-1 space-y-1 pl-4">
           {descriptions.map((description, i) => (
-            <li key={i} className="text-sm text-amber-800 italic dark:text-amber-200">
+            <li key={i} className="text-xs text-amber-800/80 italic dark:text-amber-200/80">
               &ldquo;{description}&rdquo;
             </li>
           ))}
