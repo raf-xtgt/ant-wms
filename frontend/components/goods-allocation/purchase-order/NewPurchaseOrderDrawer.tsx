@@ -166,7 +166,11 @@ export function NewPurchaseOrderDrawer({
           quantity_ordered: Number(line.quantity),
         })
       }
-      onCreated(po)
+      // `po` is the header as it was right after creation — item_count is still
+      // 0 at that point, since the lines above didn't exist yet. Re-fetch so the
+      // detail sheet opens with an accurate count instead of showing "Finalize"
+      // as disabled until the caller re-opens it themselves.
+      onCreated(await purchaseOrderService.get(po.guid))
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create purchase order")
       setSaving(false)
