@@ -7,6 +7,9 @@ import type { PutawayTaskBoardItem } from "@/lib/api/model"
 
 interface PutawayTableProps {
   tasks: PutawayTaskBoardItem[]
+  selectedGuids: Set<string>
+  onToggleSelect: (guid: string) => void
+  onToggleSelectAll: () => void
   onAssign: (task: PutawayTaskBoardItem) => void
   onConfirm: (task: PutawayTaskBoardItem) => void
   onViewDetails: (task: PutawayTaskBoardItem) => void
@@ -28,14 +31,34 @@ function resolveLocationCode(task: PutawayTaskBoardItem): string {
 
 export function PutawayTable({
   tasks,
+  selectedGuids,
+  onToggleSelect,
+  onToggleSelectAll,
   onAssign,
   onConfirm,
   onViewDetails,
 }: PutawayTableProps) {
+  // Only unallocated tasks are eligible for bulk assign — anything already
+  // allocated or placed has moved past the point that action applies to.
+  const selectableGuids = tasks.filter((t) => t.status === "pending").map((t) => t.guid)
+  const allSelected =
+    selectableGuids.length > 0 && selectableGuids.every((guid) => selectedGuids.has(guid))
+
   return (
     <table className="w-full text-left text-sm">
       <thead className="sticky top-0 bg-background">
         <tr className="border-b border-border text-xs font-medium tracking-wide text-muted-foreground uppercase">
+          <th className="w-10 px-6 py-2.5">
+            {selectableGuids.length > 0 && (
+              <input
+                type="checkbox"
+                className="size-3.5 cursor-pointer accent-primary"
+                checked={allSelected}
+                onChange={onToggleSelectAll}
+                aria-label="Select all unallocated tasks"
+              />
+            )}
+          </th>
           <th className="px-6 py-2.5">SKU / Name</th>
           <th className="px-6 py-2.5 text-right">Qty</th>
           <th className="px-6 py-2.5">Source</th>
@@ -61,6 +84,17 @@ export function PutawayTable({
               className="cursor-pointer border-b border-border/60 transition-colors hover:bg-accent/40"
               onClick={() => onViewDetails(task)}
             >
+              <td className="px-6 py-2.5" onClick={(e) => e.stopPropagation()}>
+                {task.status === "pending" && (
+                  <input
+                    type="checkbox"
+                    className="size-3.5 cursor-pointer accent-primary"
+                    checked={selectedGuids.has(task.guid)}
+                    onChange={() => onToggleSelect(task.guid)}
+                    aria-label={`Select ${task.product_sku}`}
+                  />
+                )}
+              </td>
               <td className="px-6 py-2.5">
                 <p className="flex items-center gap-1.5 font-medium text-foreground">
                   {task.product_sku}
