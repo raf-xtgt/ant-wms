@@ -1,11 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import {
   AlertTriangle,
   ArrowRight,
-  Info,
   Search,
   Sparkles,
   TrendingDown,
@@ -34,11 +33,7 @@ import type {
   ProductResponse,
 } from "@/lib/api/model"
 import { cn } from "@/lib/utils"
-import {
-  datasetNameFromUrn,
-  formatRelative,
-  parseUtc,
-} from "@/components/market-trends/format"
+import { datasetNameFromUrn } from "@/components/market-trends/format"
 
 const ALL_CLASSIFICATIONS = "__all__"
 const PAGE_SIZE = 25
@@ -307,16 +302,6 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
     }
   }
 
-  const lastAnalyzed = useMemo(() => {
-    const stamps = products
-      .map((p) => p.last_analysis_date)
-      .filter((d): d is string => d !== null)
-      .map((d) => parseUtc(d).getTime())
-      .filter((t) => !Number.isNaN(t))
-    if (stamps.length === 0) return null
-    return new Date(Math.max(...stamps)).toISOString()
-  }, [products])
-
   const hasFilters = Boolean(classification) || search.trim().length > 0
   const showEmptyState = !loading && products.length === 0 && !hasFilters && page === 0
   const showNoResults = !loading && products.length === 0 && !showEmptyState
@@ -333,12 +318,7 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
     <div className="flex flex-1 flex-col overflow-auto">
       <div className="flex items-center justify-between gap-3 px-6 pt-4">
         <h2 className="text-sm font-semibold text-foreground">Demand Report</h2>
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-muted-foreground">
-            Last analyzed: {formatRelative(lastAnalyzed)}
-          </span>
-          {runButton}
-        </div>
+        {runButton}
       </div>
 
       {thinking && (
@@ -421,7 +401,6 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
                 <th className="px-6 py-2.5">SKU</th>
                 <th className="px-6 py-2.5">Name</th>
                 <th className="px-6 py-2.5">Classification</th>
-                <th className="px-6 py-2.5">Last Analyzed</th>
                 <th className="px-6 py-2.5">Rationale</th>
               </tr>
             </thead>
@@ -441,20 +420,18 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
                       )}
                     </span>
                   </td>
-                  <td className="px-6 py-2.5 text-xs text-muted-foreground">
-                    {product.last_analysis_date === null
-                      ? "—"
-                      : formatRelative(product.last_analysis_date)}
-                  </td>
                   <td className="px-6 py-2.5">
-                    {/* No rationale means the agent hasn't spoken — an empty
-                        tooltip trigger would promise something that isn't there. */}
+                    {/* No rationale means the agent hasn't spoken. The text itself
+                        is the cell now — the tooltip just covers the case where
+                        it's too long for two lines. */}
                     {product.demand_rationale ? (
                       <AiRationaleHint rationale={product.demand_rationale}>
-                        <Info className="size-3.5 cursor-help text-muted-foreground" />
+                        <p className="line-clamp-2 cursor-help text-xs text-muted-foreground">
+                          {product.demand_rationale}
+                        </p>
                       </AiRationaleHint>
                     ) : (
-                      <span className="text-muted-foreground">—</span>
+                      <span className="text-xs text-muted-foreground">—</span>
                     )}
                   </td>
                 </tr>
