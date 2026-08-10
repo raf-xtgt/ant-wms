@@ -1,0 +1,6 @@
+SKU#,Item Name,Qty Received,Batch / Lot #,Exp Date,PO Ref,Vendor Tax Rate
+ANT-9005,Standard Packing Peanuts (5kg),50,LOT-2026-0812,2028-06-30,PO-4401,RCV-01
+ANT-9004,Fax Machine Toner Cartridge,200,LOT-2026-0813,,PO-4401,RCV-01
+ANT-9003,Legacy VGA Adapter,30,LOT-2026-0814,2029-12-31,PO-4402,RCV-02
+ANT-9002,Bluetooth Barcode Scanner,89,LOT-2026-0899,2029-12-31,PO-4402,A-01-01-04
+ANT-9001,Heavy-Duty Shipping Tape (6-Pack),25,LOT-2026-0815,,PO-4402,RCV-02

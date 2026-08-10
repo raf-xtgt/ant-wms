@@ -121,7 +121,12 @@ GOOGLE_CLOUD_LOCATION=...
 GOOGLE_APPLICATION_CREDENTIALS=...
 ```
 
-Apply the schema. `schema.sql` at the repo root is the source of truth — run it against your Postgres database directly, or use `alembic upgrade head` from `backend/` if you're not on Supabase.
+Apply the schema:
+
+```bash
+cd backend
+alembic upgrade head
+```
 
 ### 3. Bring up DataHub and seed it
 

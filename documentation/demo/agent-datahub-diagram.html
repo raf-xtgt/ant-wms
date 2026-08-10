@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Ant WMS — How the Agents Use DataHub</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root {
+    --bg: #070b14;
+    --panel: #111a2c;
+    --panel-2: #0d1522;
+    --panel-border: #24334f;
+    --text: #eef3fb;
+    --text-dim: #93a1bd;
+    --hub: #22d3ee;
+    --c1: #4b8dff; /* Data Engineer — blue */
+    --c2: #16c8a8; /* Putaway Planner — teal */
+    --c3: #f6a723; /* Market Trend Analyst — amber */
+    --c4: #b06bff; /* Warehouse Optimization — violet */
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    background: var(--bg);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--text);
+    overflow: hidden;
+  }
+
+  .stage {
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background:
+      radial-gradient(ellipse 60% 50% at 50% 45%, rgba(34, 211, 238, 0.09), transparent 70%),
+      var(--bg);
+  }
+
+  .canvas {
+    width: min(97vw, 175vh);
+    aspect-ratio: 16 / 9;
+    display: flex;
+    flex-direction: column;
+    padding: 1.4cqw 2.4cqw 1cqw;
+    position: relative;
+    /* Type is sized in cqw (a share of THIS box), not vw. The canvas is
+       aspect-ratio locked, so on a tall or narrow window it is much smaller
+       than the viewport — vw-based type would then overflow it. */
+    container-type: inline-size;
+  }
+
+  /* ---------- Heading ---------- */
+  .heading { text-align: center; flex: 0 0 auto; }
+  .heading h1 {
+    margin: 0;
+    font-size: clamp(24px, 2.5cqw, 54px);
+    font-weight: 750;
+    letter-spacing: -0.015em;
+  }
+  .heading h1 span { color: var(--hub); }
+
+  /* ---------- Diagram ---------- */
+  .diagram {
+    flex: 1 1 auto;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(200px, 21.5cqw, 460px) minmax(0, 1fr);
+    align-items: center;
+    margin-top: 0.86cqw;
+    min-height: 0;
+  }
+
+  .spokes {
+    position: absolute;
+    inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 0;
+    overflow: visible;
+  }
+  .spoke-group {
+    opacity: 0.12;
+    transition: opacity 0.55s ease;
+  }
+  .spoke-group.armed { opacity: 1; }
+  .spoke-group.settled { opacity: 0.42; }
+  /* font-size is set per-draw in JS so it scales with the diagram, which the
+     SVG viewBox maps 1:1 to pixels. */
+  .spoke-label {
+    font-family: inherit;
+    font-weight: 750;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+  }
+
+  /* ---------- Hub ---------- */
+  .center { display: flex; align-items: center; justify-content: center; z-index: 2; }
+  .hub {
+    width: clamp(130px, 12.6cqw, 280px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 4px;
+    background:
+      radial-gradient(circle at 50% 32%, rgba(34, 211, 238, 0.26), rgba(12, 32, 48, 0.96) 72%);
+    border: 2.5px solid rgba(34, 211, 238, 0.75);
+    animation: hubPulse 3.2s ease-in-out infinite;
+  }
+  @keyframes hubPulse {
+    0%, 100% { box-shadow: 0 0 24px 2px rgba(34, 211, 238, 0.22); }
+    50%      { box-shadow: 0 0 52px 12px rgba(34, 211, 238, 0.36); }
+  }
+  .hub-icon { width: clamp(28px, 2.5cqw, 54px); aspect-ratio: 1; margin-bottom: 2px; }
+  .hub-icon circle, .hub-icon line { fill: none; stroke: var(--hub); stroke-width: 1.5; }
+  .hub-title {
+    font-size: clamp(18px, 1.7cqw, 36px);
+    font-weight: 750;
+    color: var(--hub);
+    letter-spacing: -0.01em;
+  }
+  .hub-sub {
+    font-size: clamp(10px, 0.8cqw, 17px);
+    color: var(--text-dim);
+    text-align: center;
+    line-height: 1.28;
+    max-width: 84%;
+  }
+
+  /* ---------- Columns + cards ---------- */
+  .col {
+    display: grid;
+    grid-template-rows: 1fr 1fr;
+    gap: 1.2cqw;
+    height: 100%;
+    z-index: 1;
+    min-height: 0;
+  }
+  .col.left  { padding-right: 0.86cqw; }
+  .col.right { padding-left:  0.86cqw; }
+
+  .card {
+    background: linear-gradient(160deg, var(--panel), var(--panel-2));
+    border: 2px solid var(--panel-border);
+    border-radius: 16px;
+    padding: 1.1cqw 1.25cqw;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    opacity: 0.14;
+    transform: scale(0.975);
+    transition: opacity 0.55s ease, transform 0.55s ease,
+                border-color 0.55s ease, box-shadow 0.55s ease;
+  }
+  .card.armed {
+    opacity: 1;
+    transform: scale(1);
+    border-color: var(--cc);
+    box-shadow: 0 0 34px -6px color-mix(in srgb, var(--cc) 65%, transparent),
+                inset 0 0 0 1px color-mix(in srgb, var(--cc) 22%, transparent);
+  }
+  .card.settled {
+    opacity: 0.85;
+    transform: scale(1);
+    border-color: color-mix(in srgb, var(--cc) 42%, var(--panel-border));
+  }
+  .card[data-agent="1"] { --cc: var(--c1); }
+  .card[data-agent="2"] { --cc: var(--c2); }
+  .card[data-agent="3"] { --cc: var(--c3); }
+  .card[data-agent="4"] { --cc: var(--c4); }
+
+  .card-head { display: flex; align-items: center; gap: 0.6cqw; }
+  .card-badge {
+    width: clamp(26px, 2.2cqw, 46px);
+    aspect-ratio: 1;
+    flex-shrink: 0;
+    border-radius: 11px;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--cc) 20%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--cc) 55%, transparent);
+    font-size: clamp(13px, 1.15cqw, 24px);
+    font-weight: 800;
+    color: var(--cc);
+  }
+  .card-name {
+    font-size: clamp(14px, 1.28cqw, 27px);
+    font-weight: 750;
+    color: var(--cc);
+    letter-spacing: -0.005em;
+    line-height: 1.15;
+  }
+
+  .card-problem {
+    margin: 0.62cqw 0 0;
+    font-size: clamp(12px, 0.95cqw, 20px);
+    line-height: 1.4;
+    color: var(--text-dim);
+    border-left: 3px solid color-mix(in srgb, var(--cc) 45%, transparent);
+    padding-left: 0.55cqw;
+  }
+
+  .io { margin-top: 0.68cqw; }
+  .io-label {
+    font-size: clamp(10px, 0.78cqw, 16px);
+    font-weight: 800;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    margin-bottom: 0.2cqw;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .io-label.reads  { color: var(--text-dim); }
+  .io-label.writes { color: var(--cc); }
+  .io-label .chip {
+    font-size: 0.82em;
+    letter-spacing: 0.02em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255,255,255,0.07);
+    font-weight: 700;
+  }
+
+  .card ul { margin: 0; padding: 0; list-style: none; }
+  .card li {
+    position: relative;
+    padding-left: 0.85cqw;
+    font-size: clamp(12px, 0.95cqw, 20px);
+    line-height: 1.4;
+    margin-bottom: 0.22cqw;
+  }
+  .card li::before {
+    content: "";
+    position: absolute;
+    left: 0.1cqw; top: 0.56em;
+    width: 0.32cqw; height: 0.32cqw;
+    min-width: 5px; min-height: 5px;
+    border-radius: 50%;
+    background: var(--cc);
+  }
+  .card li.muted { color: var(--text-dim); font-style: italic; }
+  .card li.muted::before { background: var(--text-dim); }
+  .card li b { color: #fff; font-weight: 700; }
+
+  /* ---------- Footer ---------- */
+  .footer {
+    flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    gap: 1.1cqw;
+    margin-top: 0.75cqw;
+  }
+  .dots { display: flex; gap: 11px; }
+  .dot {
+    width: 11px; height: 11px;
+    border-radius: 50%;
+    background: var(--panel-border);
+    cursor: pointer;
+    transition: background 0.3s ease, transform 0.3s ease, box-shadow 0.3s ease;
+  }
+  .dot:hover { transform: scale(1.3); }
+  .dot.done   { background: var(--dc); opacity: 0.5; }
+  .dot.active { background: var(--dc); opacity: 1; box-shadow: 0 0 10px 2px var(--dc); }
+  .dot[data-agent="1"] { --dc: var(--c1); }
+  .dot[data-agent="2"] { --dc: var(--c2); }
+  .dot[data-agent="3"] { --dc: var(--c3); }
+  .dot[data-agent="4"] { --dc: var(--c4); }
+  .timer {
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(11px, 0.8cqw, 17px);
+    color: var(--text-dim);
+    font-weight: 600;
+    min-width: 4.2em;
+  }
+
+  /* ---------- Controls (auto-hide) ---------- */
+  .controls {
+    position: absolute; top: 16px; right: 18px;
+    display: flex; gap: 8px;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.4s ease;
+    z-index: 20;
+  }
+  .stage.show-controls .controls { opacity: 1; pointer-events: auto; }
+  .btn {
+    font-family: inherit; font-size: 12px; font-weight: 650;
+    color: var(--text);
+    background: rgba(255,255,255,0.07);
+    border: 1px solid var(--panel-border);
+    border-radius: 9px;
+    padding: 8px 14px; cursor: pointer;
+  }
+  .btn:hover { background: rgba(255,255,255,0.14); }
+  .hint {
+    position: absolute; bottom: 10px; right: 18px;
+    font-size: 11px; color: var(--text-dim);
+    opacity: 0; pointer-events: none; transition: opacity 0.4s ease;
+    z-index: 20;
+  }
+  .stage.show-controls .hint { opacity: 0.55; }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage">
+  <div class="canvas">
+
+    <div class="heading">
+      <h1>Ant WMS — Four Agents, One <span>DataHub</span> Brain</h1>
+    </div>
+
+    <div class="diagram" id="diagram">
+      <svg class="spokes" id="spokes" xmlns="http://www.w3.org/2000/svg"></svg>
+
+      <!-- LEFT COLUMN -->
+      <div class="col left">
+        <div class="card" data-agent="1">
+          <div class="card-head">
+            <div class="card-badge">1</div>
+            <div class="card-name">Data Engineer Agent</div>
+          </div>
+          <p class="card-problem">Every supplier file arrives in a different shape — manual column mapping burns hours and introduces errors.</p>
+          <div class="io">
+            <div class="io-label reads">Reads <span class="chip">— first in the chain</span></div>
+          </div>
+          <div class="io">
+            <div class="io-label writes">Writes to DataHub</div>
+            <ul>
+              <li>Canonical inventory <b>Dataset</b></li>
+              <li><b>Lineage</b>: raw columns → clean fields</li>
+              <li>Mapping-rationale <b>Document</b></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card" data-agent="2">
+          <div class="card-head">
+            <div class="card-badge">2</div>
+            <div class="card-name">Putaway Planner Agent</div>
+          </div>
+          <p class="card-problem">New stock lands with no bin assigned — someone picks a shelf blind to how fast that SKU actually moves.</p>
+          <div class="io">
+            <div class="io-label reads">Reads from DataHub</div>
+            <ul><li>Demand <b>tag</b> on the SKU entity → biases placement toward fast-pick zones</li></ul>
+          </div>
+          <div class="io">
+            <div class="io-label writes">Writes to DataHub</div>
+            <ul><li>Placement-rationale <b>Document</b></li></ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- HUB -->
+      <div class="center">
+        <div class="hub" id="hub">
+          <svg class="hub-icon" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="3.1" />
+            <circle cx="12" cy="3.4" r="1.7" />
+            <circle cx="20.6" cy="12" r="1.7" />
+            <circle cx="12" cy="20.6" r="1.7" />
+            <circle cx="3.4" cy="12" r="1.7" />
+            <line x1="12" y1="8.9" x2="12" y2="5.1" />
+            <line x1="15.1" y1="12" x2="18.9" y2="12" />
+            <line x1="12" y1="15.1" x2="12" y2="18.9" />
+            <line x1="8.9" y1="12" x2="5.1" y2="12" />
+          </svg>
+          <div class="hub-title">DataHub</div>
+          <div class="hub-sub">shared brain for handoff</div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN -->
+      <div class="col right">
+        <div class="card" data-agent="3">
+          <div class="card-head">
+            <div class="card-badge">3</div>
+            <div class="card-name">Market Trend Analyst</div>
+          </div>
+          <p class="card-problem">Demand shifts go unnoticed for weeks — stock sits in the wrong zone while the trend has already moved.</p>
+          <div class="io">
+            <div class="io-label reads">Reads from DataHub</div>
+            <ul><li>Freshness <b>Assertion</b> — a trust gate: if orders are stale it <b>declines</b> rather than classify on bad data</li></ul>
+          </div>
+          <div class="io">
+            <div class="io-label writes">Writes to DataHub</div>
+            <ul>
+              <li>Demand <b>tag</b>: trending-up / declining / stable</li>
+              <li><b>Lineage</b> edge: orders → SKU</li>
+              <li>Rationale <b>Document</b></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card" data-agent="4">
+          <div class="card-head">
+            <div class="card-badge">4</div>
+            <div class="card-name">Warehouse Optimization Agent</div>
+          </div>
+          <p class="card-problem">Nothing proactively re-slots stock — and no one trusts an AI relocation call they can't audit.</p>
+          <div class="io">
+            <div class="io-label reads">Reads from DataHub</div>
+            <ul>
+              <li>Demand <b>tag</b> written by agent 3 — the handoff</li>
+              <li><b>Lineage</b> timestamp + <b>assertion</b> history → is that tag still trustworthy, or did newer data invalidate it?</li>
+            </ul>
+          </div>
+          <div class="io">
+            <div class="io-label writes">Writes to DataHub</div>
+            <ul>
+              <li><b>reslot-candidate</b> tag — re-read next cycle to avoid duplicate tasks</li>
+              <li>Terminal <b>DataJob</b> + DataFlow — the scoring breakdown as custom properties, so the decision is auditable</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="dots" id="dots">
+        <div class="dot" data-agent="1"></div>
+        <div class="dot" data-agent="2"></div>
+        <div class="dot" data-agent="3"></div>
+        <div class="dot" data-agent="4"></div>
+      </div>
+      <span class="timer" id="timer">0:00 / 0:50</span>
+    </div>
+
+  </div>
+
+  <div class="controls">
+    <button class="btn" id="btnRestart">Restart</button>
+    <button class="btn" id="btnPlay">Play</button>
+  </div>
+  <div class="hint">space = play/pause · click a dot to jump · paced for 50s narration</div>
+</div>
+
+<script>
+(function () {
+  var COLORS = { 1: '#4b8dff', 2: '#16c8a8', 3: '#f6a723', 4: '#b06bff' };
+  var DIM = '#93a1bd';
+  var SIDE = { 1: 'left', 2: 'left', 3: 'right', 4: 'right' };
+
+  /* ---------------- Spoke rendering ---------------- */
+  var svg = document.getElementById('spokes');
+  var diagram = document.getElementById('diagram');
+  var hub = document.getElementById('hub');
+  var SVGNS = 'http://www.w3.org/2000/svg';
+
+  function el(name, attrs) {
+    var n = document.createElementNS(SVGNS, name);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+
+  var lastW = -1, lastH = -1;
+  function drawSpokes() {
+    var dRect = diagram.getBoundingClientRect();
+    // Zero-size happens when the page lays out in a background tab; the
+    // watchdog below will call back once real geometry exists.
+    if (dRect.width === 0 || dRect.height === 0) return;
+    lastW = dRect.width; lastH = dRect.height;
+
+    svg.setAttribute('viewBox', '0 0 ' + dRect.width + ' ' + dRect.height);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+    // Arrowhead markers — one per colour, plus the grey "read" head.
+    var defs = el('defs', {});
+    function marker(id, color) {
+      var ms = 14 * (dRect.width / 1844);
+      var m = el('marker', {
+        id: id, viewBox: '0 0 12 12', refX: '10.5', refY: '6',
+        markerWidth: ms, markerHeight: ms,
+        markerUnits: 'userSpaceOnUse', orient: 'auto'
+      });
+      m.appendChild(el('path', { d: 'M0,1.5 L11,6 L0,10.5 Z', fill: color }));
+      return m;
+    }
+    defs.appendChild(marker('head-read', DIM));
+    [1, 2, 3, 4].forEach(function (n) { defs.appendChild(marker('head-' + n, COLORS[n])); });
+    svg.appendChild(defs);
+
+    var hRect = hub.getBoundingClientRect();
+    var hx = hRect.left + hRect.width / 2 - dRect.left;
+    var hy = hRect.top + hRect.height / 2 - dRect.top;
+    var R = hRect.width / 2;
+
+    // Everything below scales off the diagram width so the spokes stay in
+    // proportion at any recording resolution.
+    var S = dRect.width / 1844;
+    var labelSize = Math.max(11, Math.min(22, 15 * S));
+
+    [1, 2, 3, 4].forEach(function (n) {
+      var card = document.querySelector('.card[data-agent="' + n + '"]');
+      if (!card) return;
+      var cRect = card.getBoundingClientRect();
+      var right = SIDE[n] === 'left';
+      var ax = (right ? cRect.right : cRect.left) - dRect.left;
+      var ay = cRect.top + cRect.height / 2 - dRect.top;
+
+      var dx = ax - hx, dy = ay - hy;
+      var len = Math.sqrt(dx * dx + dy * dy) || 1;
+      var ux = dx / len, uy = dy / len;
+      var px = -uy, py = ux;              // perpendicular
+
+      var gapHub = R + 10 * S;            // start just outside the hub ring
+      var gapCard = 12 * S;               // stop just short of the card edge
+      var offset = 11 * S;                // half-distance between the two lines
+
+      // read: hub -> agent (dashed, grey, arrow at the card end)
+      var r1x = hx + ux * gapHub + px * offset, r1y = hy + uy * gapHub + py * offset;
+      var r2x = ax - ux * gapCard + px * offset, r2y = ay - uy * gapCard + py * offset;
+      // write: agent -> hub (solid, agent colour, arrow at the hub end)
+      var w1x = ax - ux * gapCard - px * offset, w1y = ay - uy * gapCard - py * offset;
+      var w2x = hx + ux * gapHub - px * offset, w2y = hy + uy * gapHub - py * offset;
+
+      var g = el('g', { class: 'spoke-group', 'data-agent': n });
+
+      // Agent 1 reads nothing (first in the chain) — draw only its write arrow,
+      // rather than an arrow implying a read that does not happen.
+      if (n !== 1) {
+        g.appendChild(el('line', {
+          x1: r1x, y1: r1y, x2: r2x, y2: r2y,
+          stroke: DIM, 'stroke-width': 2.4 * S, 'stroke-dasharray': (6 * S) + ',' + (6 * S),
+          'marker-end': 'url(#head-read)'
+        }));
+      }
+      g.appendChild(el('line', {
+        x1: w1x, y1: w1y, x2: w2x, y2: w2y,
+        stroke: COLORS[n], 'stroke-width': 3.2 * S,
+        'marker-end': 'url(#head-' + n + ')'
+      }));
+
+      // Labels ride along their line: nudged perpendicular off the midpoint,
+      // then rotated to the spoke's own angle so they read parallel to it.
+      var lift = 15 * S;
+      // On the left-hand cards the spoke points leftward, so the raw angle
+      // would render the text upside down — fold it back into the upright half.
+      var ang = Math.atan2(uy, ux) * 180 / Math.PI;
+      if (ang > 90) ang -= 180;
+      else if (ang < -90) ang += 180;
+      function label(text, mx, my, color, sign) {
+        var lx = mx + px * sign * lift, ly = my + py * sign * lift;
+        var t = el('text', {
+          x: lx, y: ly,
+          fill: color, class: 'spoke-label',
+          'font-size': labelSize,
+          'text-anchor': 'middle',
+          'dominant-baseline': 'central',
+          transform: 'rotate(' + ang + ' ' + lx + ' ' + ly + ')'
+        });
+        t.textContent = text;
+        return t;
+      }
+      if (n !== 1) {
+        g.appendChild(label('READS', (r1x + r2x) / 2, (r1y + r2y) / 2, DIM, 1));
+      }
+      g.appendChild(label('WRITES', (w1x + w2x) / 2, (w1y + w2y) / 2, COLORS[n], -1));
+
+      svg.appendChild(g);
+    });
+
+    applyStates(currentAgent, true);
+  }
+
+  /* ---------------- Sequence + clock ---------------- */
+  var SEGMENTS = [
+    { agent: 1, duration: 8 },
+    { agent: 2, duration: 8 },
+    { agent: 3, duration: 14 },
+    { agent: 4, duration: 20 }
+  ];
+  var boundaries = [], acc = 0;
+  SEGMENTS.forEach(function (s) { acc += s.duration; boundaries.push(acc); });
+  var TOTAL = boundaries[boundaries.length - 1];
+
+  var stage = document.getElementById('stage');
+  var timerEl = document.getElementById('timer');
+  var btnPlay = document.getElementById('btnPlay');
+  var btnRestart = document.getElementById('btnRestart');
+  var dots = [].slice.call(document.querySelectorAll('.dot'));
+  var cards = [].slice.call(document.querySelectorAll('.card'));
+
+  // Driven by setInterval + Date.now() rather than requestAnimationFrame:
+  // rAF stops firing entirely on a backgrounded/unfocused tab, which would
+  // freeze this mid-recording if the window ever lost OS focus. setInterval
+  // keeps firing (throttled), and because elapsed comes from wall-clock time
+  // rather than a tick count, a late tick jumps straight to the correct state
+  // instead of drifting behind.
+  var playing = false, startWall = null, pausedElapsed = 0;
+  var currentAgent = 0, intervalId = null;
+
+  function fmt(t) {
+    var m = Math.floor(t / 60), s = Math.floor(t % 60);
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  function updateTimer(e) { timerEl.textContent = fmt(Math.min(e, TOTAL)) + ' / ' + fmt(TOTAL); }
+
+  function applyStates(active) {
+    function mark(nodes, activeCls) {
+      nodes.forEach(function (n) {
+        var a = parseInt(n.getAttribute('data-agent'), 10);
+        n.classList.remove('armed', 'settled', 'active', 'done');
+        if (a < active) n.classList.add(activeCls === 'active' ? 'done' : 'settled');
+        else if (a === active) n.classList.add(activeCls);
+      });
+    }
+    mark(cards, 'armed');
+    mark([].slice.call(svg.querySelectorAll('.spoke-group')), 'armed');
+    mark(dots, 'active');
+  }
+
+  function segFor(t) {
+    for (var i = 0; i < boundaries.length; i++) if (t < boundaries[i]) return i + 1;
+    return boundaries.length;
+  }
+  function getElapsed() {
+    if (startWall === null) return pausedElapsed;
+    return Math.min((Date.now() - startWall) / 1000, TOTAL);
+  }
+  function tick() {
+    if (!playing) return;
+    var e = getElapsed();
+    updateTimer(e);
+    var s = segFor(Math.min(e, TOTAL - 0.001));
+    if (s !== currentAgent) { currentAgent = s; applyStates(currentAgent); }
+    if (e >= TOTAL) {
+      playing = false; btnPlay.textContent = 'Replay'; updateTimer(TOTAL);
+      clearInterval(intervalId); intervalId = null;
+    }
+  }
+  function play() {
+    if (playing) return;
+    playing = true; btnPlay.textContent = 'Pause';
+    startWall = Date.now() - pausedElapsed * 1000;
+    if (intervalId === null) intervalId = setInterval(tick, 100);
+    tick();
+  }
+  function pause() {
+    if (!playing) return;
+    playing = false; btnPlay.textContent = 'Play';
+    pausedElapsed = getElapsed();
+    if (intervalId !== null) { clearInterval(intervalId); intervalId = null; }
+  }
+  function restart() {
+    playing = false;
+    if (intervalId !== null) { clearInterval(intervalId); intervalId = null; }
+    startWall = null; pausedElapsed = 0; currentAgent = 0;
+    btnPlay.textContent = 'Play';
+    applyStates(0); updateTimer(0);
+  }
+  function jumpTo(n) {
+    var e = n === 1 ? 0 : boundaries[n - 2];
+    pausedElapsed = e;
+    startWall = playing ? Date.now() - e * 1000 : null;
+    currentAgent = n;
+    applyStates(currentAgent); updateTimer(e);
+  }
+
+  btnPlay.addEventListener('click', function () { playing ? pause() : play(); });
+  btnRestart.addEventListener('click', restart);
+  dots.forEach(function (d) {
+    d.addEventListener('click', function () { jumpTo(parseInt(d.getAttribute('data-agent'), 10)); });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
+  });
+
+  var hideTimer = null;
+  function showControls() {
+    stage.classList.add('show-controls');
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(function () { stage.classList.remove('show-controls'); }, 2200);
+  }
+  stage.addEventListener('mousemove', showControls);
+  showControls();
+
+  // Spokes are measured from real laid-out geometry, so redraw whenever that
+  // geometry can change.
+  // The spokes are drawn from measured geometry, so they go stale the moment
+  // the layout changes. ResizeObserver proved unreliable here (it did not fire
+  // for every size change during testing), and stale spokes are the worst
+  // failure mode for this diagram — arrows left pointing into empty space.
+  // A cheap watchdog that compares the last drawn size against the live one is
+  // immune to whether any particular event fires; it costs one
+  // getBoundingClientRect every 400ms and redraws only on an actual change.
+  if (window.ResizeObserver) new ResizeObserver(drawSpokes).observe(diagram);
+  window.addEventListener('resize', drawSpokes);
+  window.addEventListener('load', drawSpokes);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) drawSpokes();
+  });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(drawSpokes);
+  setInterval(function () {
+    var r = diagram.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return;
+    if (Math.abs(r.width - lastW) > 0.5 || Math.abs(r.height - lastH) > 0.5) drawSpokes();
+  }, 400);
+
+  updateTimer(0);
+  drawSpokes();
+  applyStates(0);
+})();
+</script>
+
+</body>
+</html>
