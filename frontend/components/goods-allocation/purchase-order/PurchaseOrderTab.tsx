@@ -1,13 +1,13 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { entityHdrService, purchaseOrderService, warehouseService } from "@/lib/api/service"
+import { entityHdrService, purchaseOrderService } from "@/lib/api/service"
 import type {
   EntityHdrResponse,
   PurchaseOrderDocStatus,
   PurchaseOrderResponse,
-  WarehouseResponse,
 } from "@/lib/api/model"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Button } from "@/components/ui/button"
 import { LoadingState } from "@/components/ui/loading-state"
 import { PurchaseOrderToolbar } from "@/components/goods-allocation/purchase-order/PurchaseOrderToolbar"
@@ -24,7 +24,7 @@ const PAGE_SIZE = 25
 export function PurchaseOrderTab() {
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderResponse[]>([])
   const [suppliers, setSuppliers] = useState<EntityHdrResponse[]>([])
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
+  const { warehouses } = useLookupData()
   const [loading, setLoading] = useState(true)
 
   const [search, setSearch] = useState("")
@@ -40,10 +40,6 @@ export function PurchaseOrderTab() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
     entityHdrService
       .list({ entity_type: "SUPPLIER", limit: 100 })
       .then(setSuppliers)

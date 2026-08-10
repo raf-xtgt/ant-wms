@@ -2,20 +2,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Package, Plus } from "lucide-react"
-import { orderService, warehouseService } from "@/lib/api/service"
-import type { OrderResponse, OrderStatus, WarehouseResponse } from "@/lib/api/model"
+import { orderService } from "@/lib/api/service"
+import type { OrderResponse, OrderStatus } from "@/lib/api/model"
 import { Button } from "@/components/ui/button"
 import { LoadingState } from "@/components/ui/loading-state"
 import { OrdersToolbar } from "@/components/fulfillment/OrdersToolbar"
 import { OrdersTable } from "@/components/fulfillment/OrdersTable"
 import { NewOrderDrawer } from "@/components/fulfillment/NewOrderDrawer"
 import { OrderDetailSheet } from "@/components/fulfillment/OrderDetailSheet"
+import { useLookupData } from "@/components/providers/lookup-provider"
 
 const PAGE_SIZE = 25
 
 export function OrdersList() {
   const [orders, setOrders] = useState<OrderResponse[]>([])
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
+  const { warehouses } = useLookupData()
   const [channels, setChannels] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -36,13 +37,6 @@ export function OrdersList() {
       setCreatingNew(true)
       window.history.replaceState(null, "", window.location.pathname)
     }
-  }, [])
-
-  useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
   }, [])
 
   const fetchChannels = useCallback(() => {

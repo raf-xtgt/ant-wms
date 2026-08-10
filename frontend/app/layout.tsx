@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppShell } from "@/components/app-shell"
 import { AuthProvider } from "@/components/providers/auth-provider"
+import { LookupProvider } from "@/components/providers/lookup-provider"
 import { DevtoolsInit } from "@/lib/devtools"
 import "./globals.css"
 
@@ -34,9 +35,11 @@ export default function RootLayout({
       >
         <DevtoolsInit />
         <AuthProvider>
-          <TooltipProvider delayDuration={200}>
-            <AppShell>{children}</AppShell>
-          </TooltipProvider>
+          <LookupProvider>
+            <TooltipProvider delayDuration={200}>
+              <AppShell>{children}</AppShell>
+            </TooltipProvider>
+          </LookupProvider>
         </AuthProvider>
       </body>
     </html>

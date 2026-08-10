@@ -1,11 +1,9 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { Search } from "lucide-react"
-import { warehouseService } from "@/lib/api/service"
-import type { WarehouseResponse } from "@/lib/api/model"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import {
   Select,
   SelectContent,
@@ -47,14 +45,7 @@ export function PutawayFilters({
   searchTerm,
   onSearchTermChange,
 }: PutawayFiltersProps) {
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
-
-  useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
-  }, [])
+  const { warehouses } = useLookupData()
 
   return (
     <div className="flex flex-col gap-3 border-b border-border px-6 py-3">

@@ -1,8 +1,9 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { putawayTaskService, whLayoutNodeLocationService } from "@/lib/api/service"
-import type { PutawayTaskBoardItem, WhLayoutNodeLocationResponse } from "@/lib/api/model"
+import { useMemo, useState } from "react"
+import { putawayTaskService } from "@/lib/api/service"
+import type { PutawayTaskBoardItem } from "@/lib/api/model"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -26,28 +27,22 @@ export function ConfirmPlacementModal({
   onClose,
   onConfirmed,
 }: ConfirmPlacementModalProps) {
+  const { locations } = useLookupData()
   const [showOverride, setShowOverride] = useState(false)
   const [overrideSearch, setOverrideSearch] = useState("")
-  const [overrideOptions, setOverrideOptions] = useState<WhLayoutNodeLocationResponse[]>([])
   const [overrideLocationGuid, setOverrideLocationGuid] = useState(task.suggested_location_guid ?? "")
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!showOverride) return
-    const timeout = setTimeout(() => {
-      whLayoutNodeLocationService
-        .list({
-          warehouse_guid: task.warehouse_guid,
-          search: overrideSearch || undefined,
-          status: "active",
-          limit: 50,
-        })
-        .then(setOverrideOptions)
-        .catch((err) => console.error(err))
-    }, 250)
-    return () => clearTimeout(timeout)
-  }, [showOverride, overrideSearch, task.warehouse_guid])
+  // Filtered from the preloaded global cache rather than fetched — instant on
+  // every keystroke instead of waiting on a debounced round trip.
+  const overrideOptions = useMemo(() => {
+    const search = overrideSearch.trim().toLowerCase()
+    return locations
+      .filter((location) => location.warehouse_guid === task.warehouse_guid)
+      .filter((location) => !search || location.location_code.toLowerCase().includes(search))
+      .slice(0, 50)
+  }, [locations, task.warehouse_guid, overrideSearch])
 
   const handleConfirm = async () => {
     setConfirming(true)

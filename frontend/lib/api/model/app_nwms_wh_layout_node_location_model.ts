@@ -19,6 +19,8 @@ export interface WhLayoutNodeLocationResponse {
   guid: string;
   tenant_guid: string;
   layout_node_guid: string;
+  warehouse_guid: string;
+  floor_guid: string;
   location_code: string;
   row_code: string;
   aisle_code: string;

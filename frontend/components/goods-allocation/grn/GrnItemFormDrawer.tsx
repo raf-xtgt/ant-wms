@@ -1,17 +1,10 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Info, Plus } from "lucide-react"
-import {
-  grnItemService,
-  productService,
-  whLayoutNodeLocationService,
-} from "@/lib/api/service"
-import type {
-  GrnItemListResponse,
-  ProductResponse,
-  WhLayoutNodeLocationResponse,
-} from "@/lib/api/model"
+import { grnItemService, productService } from "@/lib/api/service"
+import type { GrnItemListResponse, ProductResponse } from "@/lib/api/model"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -67,9 +60,8 @@ export function GrnItemFormDrawer({
   const [quantity, setQuantity] = useState(item ? String(item.quantity_received) : "")
 
   // -- Location picker ------------------------------------------------------
+  const { locations: allLocations } = useLookupData()
   const [locationSearch, setLocationSearch] = useState("")
-  const [locations, setLocations] = useState<WhLayoutNodeLocationResponse[]>([])
-  const [loadingLocations, setLoadingLocations] = useState(false)
   const [locationGuid, setLocationGuid] = useState(item?.target_location_guid ?? "")
 
   const [saving, setSaving] = useState(false)
@@ -90,26 +82,14 @@ export function GrnItemFormDrawer({
     return () => clearTimeout(timeout)
   }, [productSearch, isEditing])
 
-  useEffect(() => {
-    if (!warehouseGuid) {
-      setLocations([])
-      return
-    }
-    setLoadingLocations(true)
-    const timeout = setTimeout(() => {
-      whLayoutNodeLocationService
-        .list({
-          warehouse_guid: warehouseGuid,
-          search: locationSearch || undefined,
-          status: "active",
-          limit: 100,
-        })
-        .then(setLocations)
-        .catch((err) => console.error(err))
-        .finally(() => setLoadingLocations(false))
-    }, 250)
-    return () => clearTimeout(timeout)
-  }, [warehouseGuid, locationSearch])
+  // Filtered from the preloaded global cache rather than fetched.
+  const locations = useMemo(() => {
+    if (!warehouseGuid) return []
+    const search = locationSearch.trim().toLowerCase()
+    return allLocations
+      .filter((location) => location.warehouse_guid === warehouseGuid)
+      .filter((location) => !search || location.location_code.toLowerCase().includes(search))
+  }, [allLocations, warehouseGuid, locationSearch])
 
   const trimmedSearch = productSearch.trim()
   const showNoMatch =
@@ -333,7 +313,7 @@ export function GrnItemFormDrawer({
               disabled={!warehouseGuid}
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder={loadingLocations ? "Loading..." : "No target location"} />
+                <SelectValue placeholder="No target location" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={NO_LOCATION_VALUE}>No target location</SelectItem>

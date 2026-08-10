@@ -2,14 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { CheckCircle2, ClipboardList, Plus, Upload } from "lucide-react"
-import { grnService, purchaseOrderService, warehouseService } from "@/lib/api/service"
+import { grnService, purchaseOrderService } from "@/lib/api/service"
 import type {
   GrnCommitResponse,
   GrnDocStatus,
   GrnResponse,
   PurchaseOrderResponse,
-  WarehouseResponse,
 } from "@/lib/api/model"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Button } from "@/components/ui/button"
 import { LoadingState } from "@/components/ui/loading-state"
 import { GrnToolbar } from "@/components/goods-allocation/grn/GrnToolbar"
@@ -23,7 +23,7 @@ const PAGE_SIZE = 25
 
 export function GrnTab() {
   const [grns, setGrns] = useState<GrnResponse[]>([])
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
+  const { warehouses } = useLookupData()
   // Resolves po_guid → po_number for the list column and feeds the New GRN
   // drawer's picker, which only ever offers the Final ones.
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderResponse[]>([])
@@ -43,10 +43,6 @@ export function GrnTab() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
     purchaseOrderService
       .list({ limit: 100 })
       .then(setPurchaseOrders)

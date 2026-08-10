@@ -25,6 +25,8 @@ class WhLayoutNodeLocationResponse(WhLayoutNodeLocationBase):
     guid: uuid.UUID
     tenant_guid: uuid.UUID
     layout_node_guid: uuid.UUID
+    warehouse_guid: uuid.UUID
+    floor_guid: uuid.UUID
     qr_code_token: str
     node_running_number: str | None = None
     running_number: str | None = None

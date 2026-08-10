@@ -1,10 +1,11 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { Info, UploadCloud } from "lucide-react"
-import { grnImportJobService, warehouseService } from "@/lib/api/service"
-import type { GrnColumnPreviewResponse, WarehouseResponse } from "@/lib/api/model"
+import { grnImportJobService } from "@/lib/api/service"
+import type { GrnColumnPreviewResponse } from "@/lib/api/model"
 import { cn } from "@/lib/utils"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -40,19 +41,12 @@ export function UploadStep({
   onUploaded,
   onCancel,
 }: UploadStepProps) {
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
+  const { warehouses } = useLookupData()
   const [file, setFile] = useState<File | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
-  }, [])
 
   const handleFileSelected = (candidate: File | null) => {
     if (!candidate) return

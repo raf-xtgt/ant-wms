@@ -1,19 +1,10 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Sparkles } from "lucide-react"
-import {
-  warehouseService,
-  whFloorService,
-  whLayoutNodeLocationService,
-  putawayTaskService,
-} from "@/lib/api/service"
-import type {
-  WarehouseResponse,
-  WhFloorResponse,
-  WhLayoutNodeLocationResponse,
-  PutawayTaskBoardItem,
-} from "@/lib/api/model"
+import { putawayTaskService } from "@/lib/api/service"
+import type { PutawayTaskBoardItem } from "@/lib/api/model"
+import { useLookupData } from "@/components/providers/lookup-provider"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -59,17 +50,13 @@ export function AssignLocationModal({
   onAssigned,
   onSuggested,
 }: AssignLocationModalProps) {
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([])
-  const [floors, setFloors] = useState<WhFloorResponse[]>([])
-  const [locations, setLocations] = useState<WhLayoutNodeLocationResponse[]>([])
+  const { warehouses, floors: allFloors, locations: allLocations } = useLookupData()
 
   const [selectedWarehouse, setSelectedWarehouse] = useState(task.warehouse_guid)
   const [selectedFloor, setSelectedFloor] = useState("")
   const [selectedLocation, setSelectedLocation] = useState(task.suggested_location_guid ?? "")
   const [locationSearch, setLocationSearch] = useState("")
 
-  const [loadingFloors, setLoadingFloors] = useState(false)
-  const [loadingLocations, setLoadingLocations] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -93,13 +80,6 @@ export function AssignLocationModal({
 
   const aiActive = suggestion !== null && !humanEdited
   const needsReview = aiActive && suggestion.confidence / 100 < REVIEW_CONFIDENCE
-
-  useEffect(() => {
-    warehouseService
-      .list()
-      .then(setWarehouses)
-      .catch((err) => console.error(err))
-  }, [])
 
   // Ask the Putaway Planner Agent to score the floor, once per mount and only
   // when this task has never been scored. The call persists its answer, so
@@ -141,40 +121,24 @@ export function AssignLocationModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  useEffect(() => {
-    if (!selectedWarehouse) {
-      setFloors([])
-      return
-    }
-    setLoadingFloors(true)
-    whFloorService
-      .list({ wh_guid: selectedWarehouse })
-      .then(setFloors)
-      .catch((err) => console.error(err))
-      .finally(() => setLoadingFloors(false))
-  }, [selectedWarehouse])
+  // Both are cut from the preloaded global cache, not fetched — the whole
+  // point of pulling warehouses/floors/locations in on app load is that
+  // narrowing by warehouse, floor, or search text is instant here.
+  const floors = useMemo(
+    () => allFloors.filter((floor) => floor.wh_guid === selectedWarehouse),
+    [allFloors, selectedWarehouse]
+  )
 
-  useEffect(() => {
-    if (!selectedWarehouse) {
-      setLocations([])
-      return
-    }
-    setLoadingLocations(true)
-    const timeout = setTimeout(() => {
-      whLayoutNodeLocationService
-        .list({
-          warehouse_guid: selectedWarehouse,
-          floor_guid: selectedFloor || undefined,
-          search: locationSearch || undefined,
-          status: "active",
-          limit: 100,
-        })
-        .then(setLocations)
-        .catch((err) => console.error(err))
-        .finally(() => setLoadingLocations(false))
-    }, 250)
-    return () => clearTimeout(timeout)
-  }, [selectedWarehouse, selectedFloor, locationSearch])
+  const locations = useMemo(() => {
+    if (!selectedWarehouse) return []
+    const search = locationSearch.trim().toLowerCase()
+    return allLocations.filter((location) => {
+      if (location.warehouse_guid !== selectedWarehouse) return false
+      if (selectedFloor && location.floor_guid !== selectedFloor) return false
+      if (search && !location.location_code.toLowerCase().includes(search)) return false
+      return true
+    })
+  }, [allLocations, selectedWarehouse, selectedFloor, locationSearch])
 
   const handleSubmit = async () => {
     if (!selectedLocation) {
@@ -246,10 +210,10 @@ export function AssignLocationModal({
               setSelectedFloor(value)
               setSelectedLocation("")
             }}
-            disabled={!selectedWarehouse || loadingFloors}
+            disabled={!selectedWarehouse}
           >
             <SelectTrigger id="assign-floor" className="w-full">
-              <SelectValue placeholder={loadingFloors ? "Loading..." : "Select a floor"} />
+              <SelectValue placeholder="Select a floor" />
             </SelectTrigger>
             <SelectContent>
               {floors.map((floor) => (
@@ -290,7 +254,7 @@ export function AssignLocationModal({
               disabled={!selectedWarehouse}
             >
               <SelectTrigger className="w-full">
-                <SelectValue placeholder={loadingLocations ? "Loading..." : "Select a location"} />
+                <SelectValue placeholder="Select a location" />
               </SelectTrigger>
               <SelectContent>
                 {locations.map((location) => (

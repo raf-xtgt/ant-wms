@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Plus, Edit2, Trash2, Layers, Warehouse, MapPin, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { warehouseService } from "@/lib/api/service/app_nwms_warehouse_service";
 import { whFloorService } from "@/lib/api/service/app_nwms_wh_floor_service";
 import type { WarehouseResponse, WhFloorResponse } from "@/lib/api/model";
+import { useLookupData } from "@/components/providers/lookup-provider";
 
 interface WarehouseListProps {
   selectedWarehouseGuid: string | null;
@@ -27,28 +28,19 @@ export default function WarehouseList({
   onEditWarehouse,
   refreshTrigger,
 }: WarehouseListProps) {
-  const [warehouses, setWarehouses] = useState<WarehouseResponse[]>([]);
-  const [floors, setFloors] = useState<WhFloorResponse[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { warehouses, floors, loading, refresh } = useLookupData();
   const [addingFloorWhGuid, setAddingFloorWhGuid] = useState<string | null>(null);
   const [newFloorCode, setNewFloorCode] = useState("");
 
-  const loadData = useCallback(async () => {
-    try {
-      setLoading(true);
-      const whList = await warehouseService.list();
-      const flList = await whFloorService.list();
-      setWarehouses(whList);
-      setFloors(flList);
-    } catch (err) {
-      console.error("Failed to load warehouses/floors", err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  // This page is the one place warehouses/floors are actually mutated, so it
+  // re-pulls the shared cache — via the same refresh() every other dropdown
+  // reads from — whenever the parent's own save flow bumps refreshTrigger.
+  const loadData = useCallback(() => {
+    refresh().catch((err) => console.error("Failed to load warehouses/floors", err));
+  }, [refresh]);
 
   useEffect(() => {
-    loadData();
+    if (refreshTrigger > 0) loadData();
   }, [loadData, refreshTrigger]);
 
   const handleAddFloor = async (whGuid: string) => {
