@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Check, Cog, TriangleAlert } from "lucide-react"
+import { Cog, TriangleAlert } from "lucide-react"
 import {
   orderItemService,
   orderService,
@@ -178,7 +178,7 @@ export function OrderDetailSheet({
   return (
     <>
       <Sheet open onOpenChange={(next) => !next && onClose()}>
-        <SheetContent className="flex w-full flex-col sm:max-w-2xl">
+        <SheetContent className="flex w-full flex-col sm:max-w-4xl">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2 tabular-nums">
               {order.order_number}
@@ -246,7 +246,7 @@ export function OrderDetailSheet({
                       <th className="py-2">Product</th>
                       <th className="py-2">Location</th>
                       <th className="w-24 py-2 text-right">Qty to Pick</th>
-                      <th className="w-32 py-2 text-right">Picked</th>
+                      <th className="w-56 py-2 text-right">Picked</th>
                       <th className="w-24 py-2">Status</th>
                     </tr>
                   </thead>
@@ -289,12 +289,11 @@ export function OrderDetailSheet({
                                   className="h-7 w-16 text-right"
                                 />
                                 <Button
-                                  size="icon-xs"
-                                  aria-label={`Mark step ${step.step_sequence} picked`}
+                                  size="xs"
                                   disabled={markingStep === step.guid}
                                   onClick={() => handleMarkStepPicked(step)}
                                 >
-                                  <Check className="size-3.5" />
+                                  {markingStep === step.guid ? "Confirming..." : "Confirm Picked"}
                                 </Button>
                               </div>
                             ) : (

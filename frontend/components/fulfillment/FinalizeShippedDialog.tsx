@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import { TriangleAlert } from "lucide-react"
 import { orderService } from "@/lib/api/service"
 import type { OrderResponse } from "@/lib/api/model"
 import {
@@ -55,15 +54,6 @@ export function FinalizeShippedDialog({ order, onClose, onShipped }: FinalizeShi
             for everything picked.
           </DialogDescription>
         </DialogHeader>
-
-        <p className="flex items-start gap-1.5 rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            FR-3.8.11 calls for generating a &quot;delivery order&quot; — there is no dedicated data
-            model for one yet (no carrier or tracking fields anywhere in the schema). This action
-            only transitions order status to Shipped for now.
-          </span>
-        </p>
 
         {error && (
           <div className="rounded-md border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
