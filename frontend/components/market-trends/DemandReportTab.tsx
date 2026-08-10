@@ -246,6 +246,11 @@ export function DemandReportTab({ onAnalyzed }: { onAnalyzed: () => void }) {
         const rows = await productService.list({
           classification: (currentClassification || undefined) as DemandClassification | undefined,
           search: currentSearch || undefined,
+          sort: "last_analysis_date",
+          // Unanalyzed SKUs read as "the agent hasn't done its job" — hide them
+          // by default and only surface them when the manager is deliberately
+          // searching for a specific SKU that may not have been classified yet.
+          analyzedOnly: !currentSearch,
           skip: currentPage * PAGE_SIZE,
           limit: PAGE_SIZE,
         })

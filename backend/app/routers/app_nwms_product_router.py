@@ -31,6 +31,15 @@ async def list_products(
         description="Filter on the Market Trend Analyst's demand classification",
     ),
     search: str | None = Query(default=None, description="Case-insensitive match on SKU or name"),
+    sort: str = Query(
+        default="created_date",
+        pattern="^(created_date|last_analysis_date)$",
+        description="Field to order results by, newest first",
+    ),
+    analyzed_only: bool = Query(
+        default=False,
+        description="Exclude products the Market Trend Analyst has never classified",
+    ),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=100),
 ):
@@ -44,6 +53,8 @@ async def list_products(
         search=search,
         skip=skip,
         limit=limit,
+        sort=sort,
+        analyzed_only=analyzed_only,
     )
     return products
 

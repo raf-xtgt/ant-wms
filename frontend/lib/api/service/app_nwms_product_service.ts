@@ -14,6 +14,8 @@ export const productService = {
     category?: string;
     classification?: DemandClassification;
     search?: string;
+    sort?: "created_date" | "last_analysis_date";
+    analyzedOnly?: boolean;
     skip?: number;
     limit?: number;
   }) {
@@ -21,6 +23,8 @@ export const productService = {
     if (params?.category) q.set("category", params.category);
     if (params?.classification) q.set("classification", params.classification);
     if (params?.search) q.set("search", params.search);
+    if (params?.sort) q.set("sort", params.sort);
+    if (params?.analyzedOnly) q.set("analyzed_only", "true");
     if (params?.skip !== undefined) q.set("skip", String(params.skip));
     if (params?.limit !== undefined) q.set("limit", String(params.limit));
     const qs = q.toString();

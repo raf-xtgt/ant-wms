@@ -68,6 +68,8 @@ class ProductService:
         search: str | None = None,
         skip: int = 0,
         limit: int = 100,
+        sort: str = "created_date",
+        analyzed_only: bool = False,
     ) -> tuple[list[Product], int]:
         query = select(Product).where(Product.tenant_guid == tenant_guid)
         count_query = select(func.count(Product.guid)).where(Product.tenant_guid == tenant_guid)
@@ -85,11 +87,18 @@ class ProductService:
             query = query.where(search_filter)
             count_query = count_query.where(search_filter)
 
+        if analyzed_only:
+            query = query.where(Product.last_analysis_date.is_not(None))
+            count_query = count_query.where(Product.last_analysis_date.is_not(None))
+
         total_result = await self.db.execute(count_query)
         total = total_result.scalar_one()
 
+        order_column = (
+            Product.last_analysis_date if sort == "last_analysis_date" else Product.created_date
+        )
         result = await self.db.execute(
-            query.order_by(Product.created_date.desc()).offset(skip).limit(limit)
+            query.order_by(order_column.desc()).offset(skip).limit(limit)
         )
         products = list(result.scalars())
 
