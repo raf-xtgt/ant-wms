@@ -58,7 +58,7 @@ class PurchaseOrderItemService:
         total = total_result.scalar_one()
 
         result = await self.db.execute(
-            query.order_by(PurchaseOrderItem.created_date).offset(skip).limit(limit)
+            query.order_by(PurchaseOrderItem.created_date.desc()).offset(skip).limit(limit)
         )
 
         items: list[PurchaseOrderItem] = []

@@ -64,7 +64,7 @@ class WhLayoutNodeService:
         total = total_result.scalar_one()
 
         result = await self.db.execute(
-            query.order_by(WhLayoutNode.created_date).offset(skip).limit(limit)
+            query.order_by(WhLayoutNode.created_date.desc()).offset(skip).limit(limit)
         )
         return list(result.scalars()), total
 
