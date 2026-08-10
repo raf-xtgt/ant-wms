@@ -47,18 +47,3 @@ python -m app.scripts.bootstrap_datahub
 python -m app.scripts.seed_demo_data
 
 ```
-
-openLastDataHubEntity() 
-
-separate out the audit trail
-build out the shared brain UX
-write the code generation extension script into the repo (no way to view)
-consistent listing filters
-
-mark as placed with suggested location
-
-loading ... message when waiting for listings to load
-
-
-
-localStorage.setItem('ant_wms_tenant_guid', '49846558-ae9a-4a78-b15f-93bb31def0f2'); location.reload()
